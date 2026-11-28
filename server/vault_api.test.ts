@@ -212,20 +212,24 @@ test('Lightpanda virtual browser enforces SSRF protection, switches selector mod
   const prevLp = process.env.LIGHTPANDA_PATH;
 
   try {
-    // 1. Default status detects the installed Lightpanda binary on this machine
+    // 1. Default status returns valid engine state on any host (installed or http-fallback)
     delete process.env.LIGHTPANDA_PATH;
-    const status = getBrowserStatus();
-    assert.equal(status.installed, true);
-    assert.equal(status.engine, 'lightpanda');
-    assert.ok(status.binaryPath.endsWith('lightpanda'));
-    assert.ok(status.version.length > 0);
+    const hostStatus = getBrowserStatus();
+    if (hostStatus.installed) {
+      assert.equal(hostStatus.engine, 'lightpanda');
+      assert.ok(hostStatus.binaryPath.endsWith('lightpanda'));
+      assert.ok(hostStatus.version.length > 0);
+    } else {
+      assert.equal(hostStatus.engine, 'http-fallback');
+      assert.equal(hostStatus.binaryPath, '');
+    }
 
     // 2. SSRF guard rejects private/loopback/non-HTTP URLs BEFORE spawning Lightpanda
     await assert.rejects(() => browseWithVirtualBrowser({ url: 'http://127.0.0.1:3000/api' }));
     await assert.rejects(() => browseWithVirtualBrowser({ url: 'http://169.254.169.254/latest/meta-data/' }));
     await assert.rejects(() => browseWithVirtualBrowser({ url: 'file:///etc/passwd' }));
 
-    // 3. Mock Lightpanda CLI verifies flags, selector auto-switching, and post-navigation redirect SSRF guard
+    // 3. Mock Lightpanda CLI verifies status detection, flags, selector auto-switching, and post-navigation redirect SSRF guard
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'botverse-lp-test-'));
     try {
       const argsLog = path.join(tmpDir, 'args.json');
@@ -249,6 +253,11 @@ if (target.includes('redirect-ssrf')) {
 
       process.env.LIGHTPANDA_PATH = mockBin;
       assert.equal(findLightpandaBinary(), mockBin);
+      const mockStatus = getBrowserStatus();
+      assert.equal(mockStatus.installed, true);
+      assert.equal(mockStatus.engine, 'lightpanda');
+      assert.equal(mockStatus.binaryPath, mockBin);
+      assert.equal(mockStatus.version, '1.1.0-mock');
 
       const mdOut = await browseWithVirtualBrowser({ url: 'https://example.com/app', mode: 'markdown' });
       assert.match(mdOut, /\[lightpanda\/markdown\]/);

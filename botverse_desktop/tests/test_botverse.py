@@ -596,12 +596,15 @@ class BotverseNativeBackendTests(unittest.TestCase):
     def test_lightpanda_virtual_browser_ssrf_modes_and_fallback(self) -> None:
         prev_lp = os.environ.pop("LIGHTPANDA_PATH", None)
         try:
-            # Installed binary detected cleanly on this host
+            # Host status returns valid engine state on any runner (installed or http-fallback)
             status = browser.get_browser_status()
-            self.assertTrue(status["installed"])
-            self.assertEqual(status["engine"], "lightpanda")
-            self.assertTrue(status["binaryPath"].endswith("lightpanda"))
-            self.assertTrue(bool(status["version"]))
+            if status["installed"]:
+                self.assertEqual(status["engine"], "lightpanda")
+                self.assertTrue(status["binaryPath"].endswith("lightpanda"))
+                self.assertTrue(bool(status["version"]))
+            else:
+                self.assertEqual(status["engine"], "http-fallback")
+                self.assertEqual(status["binaryPath"], "")
 
             # Bot declaration includes virtual_browser when "browser" tool is enabled
             bot = self.db.create_bot({"name": "WebScout", "tools": ["browser"]})
@@ -613,7 +616,7 @@ class BotverseNativeBackendTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     browser.browse_with_virtual_browser(bad)
 
-            # Mock Lightpanda CLI script checks arguments, selector mode switching, and redirect SSRF
+            # Mock Lightpanda CLI script checks status detection, arguments, selector mode switching, and redirect SSRF
             args_file = self.base / "lp_args.json"
             mock_bin = self.base / "mock-lightpanda"
             mock_bin.write_text(
@@ -633,6 +636,12 @@ class BotverseNativeBackendTests(unittest.TestCase):
             )
             mock_bin.chmod(0o755)
             os.environ["LIGHTPANDA_PATH"] = str(mock_bin)
+
+            mock_status = browser.get_browser_status()
+            self.assertTrue(mock_status["installed"])
+            self.assertEqual(mock_status["engine"], "lightpanda")
+            self.assertEqual(mock_status["binaryPath"], str(mock_bin))
+            self.assertEqual(mock_status["version"], "1.1.0-mock")
 
             out_md = browser.browse_with_virtual_browser("https://example.com/docs", mode="markdown")
             self.assertIn("[lightpanda/markdown]", out_md)
@@ -668,9 +677,14 @@ class BotverseNativeBackendTests(unittest.TestCase):
                 self.assertIn("[http-fallback]", fb)
                 self.assertIn("Static Text", fb)
 
-            # httpx client is enabled in both brain and plugins
-            self.assertIsNotNone(brain.httpx)
-            self.assertIsNotNone(plugins.httpx)
+            # httpx client matches environment availability in both brain and plugins
+            import importlib.util
+            if importlib.util.find_spec("httpx") is not None:
+                self.assertIsNotNone(brain.httpx)
+                self.assertIsNotNone(plugins.httpx)
+            else:
+                self.assertIsNone(brain.httpx)
+                self.assertIsNone(plugins.httpx)
         finally:
             if prev_lp is None:
                 os.environ.pop("LIGHTPANDA_PATH", None)
