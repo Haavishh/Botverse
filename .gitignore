@@ -1,0 +1,31 @@
+# Dependencies & builds
+node_modules/
+build/
+dist/
+coverage/
+
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+botverse_desktop/.venv/
+
+# Local runtime data & secrets
+.env*
+!.env.example
+botverse_data/
+botverse_data/bin/
+lightpanda
+lightpanda.exe
+api_keys.md
+.vault.key
+vault.enc.json
+
+# OS & logs
+.DS_Store
+Thumbs.db
+*.log
+.aistudio/
+.playwright-cli/

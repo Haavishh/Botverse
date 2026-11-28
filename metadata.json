@@ -1,0 +1,6 @@
+{
+  "name": "Botverse",
+  "description": "A lightweight, local-first multi-agent AI workspace with SQLite FTS5 memory, strict free-tier provider routing, sandboxed workspace tools, and procedural 2D SVG agent avatars.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

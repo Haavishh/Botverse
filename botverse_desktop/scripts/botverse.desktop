@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Botverse
+Comment=Local-first multi-agent AI workspace
+Exec=__BOTVERSE_DIR__/scripts/launch_linux.sh
+Path=__BOTVERSE_DIR__
+Icon=__BOTVERSE_DIR__/assets/botverse.svg
+Terminal=false
+Categories=Development;Utility;
+StartupNotify=true
+StartupWMClass=Botverse

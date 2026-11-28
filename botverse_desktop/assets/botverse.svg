@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Botverse">
+  <defs>
+    <linearGradient id="bv-chassis" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22262E" />
+      <stop offset="100%" stop-color="#121418" />
+    </linearGradient>
+    <linearGradient id="bv-visor" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0E1519" />
+      <stop offset="100%" stop-color="#0A0E12" />
+    </linearGradient>
+  </defs>
+  <!-- Rounded graphite desktop chassis -->
+  <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#bv-chassis)" stroke="#333844" stroke-width="2" />
+  <!-- Recessed CRT visor frame -->
+  <rect x="11" y="13" width="42" height="32" rx="9" fill="url(#bv-visor)" stroke="#3B4250" stroke-width="1.6" />
+  <!-- Interconnected agent node bridge -->
+  <path d="M22 29 H42" stroke="#52C88A" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round" />
+  <path d="M22 29 L32 21 L42 29" fill="none" stroke="#60A5FA" stroke-opacity="0.55" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+  <!-- Left & right phosphor visor nodes -->
+  <rect x="18" y="25" width="8" height="8" rx="2.5" fill="#52C88A" />
+  <rect x="38" y="25" width="8" height="8" rx="2.5" fill="#52C88A" />
+  <!-- Apex coordinator node -->
+  <circle cx="32" cy="21" r="2.7" fill="#60A5FA" />
+  <!-- Bottom bezel status LED -->
+  <rect x="28" y="50" width="8" height="2.6" rx="1.3" fill="#52C88A" />
+</svg>
