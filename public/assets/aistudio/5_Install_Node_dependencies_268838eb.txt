@@ -1,0 +1,47 @@
+﻿2026-11-28T16:27:56.5692369Z ##[group]Run npm install
+2026-11-28T16:27:56.5692925Z [36;1mnpm install[0m
+2026-11-28T16:27:56.5733502Z shell: /usr/bin/bash -e {0}
+2026-11-28T16:27:56.5733998Z env:
+2026-11-28T16:27:56.5734600Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.16/x64
+2026-11-28T16:27:56.5735292Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.16/x64/lib/pkgconfig
+2026-11-28T16:27:56.5736002Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.16/x64
+2026-11-28T16:27:56.5736623Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.16/x64
+2026-11-28T16:27:56.5737202Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.16/x64
+2026-11-28T16:27:56.5737821Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.16/x64/lib
+2026-11-28T16:27:56.5738373Z ##[endgroup]
+2026-11-28T16:28:05.9290637Z npm error code ERESOLVE
+2026-11-28T16:28:05.9291727Z npm error ERESOLVE could not resolve
+2026-11-28T16:28:05.9292813Z npm error
+2026-11-28T16:28:05.9293410Z npm error While resolving: vite@8.4.0
+2026-11-28T16:28:05.9294802Z npm error Found: esbuild@0.25.12
+2026-11-28T16:28:05.9295724Z npm error node_modules/esbuild
+2026-11-28T16:28:05.9296413Z npm error   dev esbuild@"^0.25.0" from the root project
+2026-11-28T16:28:05.9297108Z npm error
+2026-11-28T16:28:05.9297703Z npm error Could not resolve dependency:
+2026-11-28T16:28:05.9298606Z npm error peerOptional esbuild@"^0.27.0 || ^0.28.0" from vite@8.4.0
+2026-11-28T16:28:05.9299213Z npm error node_modules/vite
+2026-11-28T16:28:05.9299987Z npm error   vite@"^8.3.0" from the root project
+2026-11-28T16:28:05.9300776Z npm error   peer vite@"^5.2.0 || ^6 || ^7 || ^8" from @tailwindcss/vite@4.3.5
+2026-11-28T16:28:05.9301562Z npm error   node_modules/@tailwindcss/vite
+2026-11-28T16:28:05.9302314Z npm error     @tailwindcss/vite@"^4.3.3" from the root project
+2026-11-28T16:28:05.9303039Z npm error   1 more (@vitejs/plugin-react)
+2026-11-28T16:28:05.9303533Z npm error
+2026-11-28T16:28:05.9304068Z npm error Conflicting peer dependency: esbuild@0.28.2
+2026-11-28T16:28:05.9304722Z npm error node_modules/esbuild
+2026-11-28T16:28:05.9305362Z npm error   peerOptional esbuild@"^0.27.0 || ^0.28.0" from vite@8.4.0
+2026-11-28T16:28:05.9306039Z npm error   node_modules/vite
+2026-11-28T16:28:05.9306564Z npm error     vite@"^8.3.0" from the root project
+2026-11-28T16:28:05.9307341Z npm error     peer vite@"^5.2.0 || ^6 || ^7 || ^8" from @tailwindcss/vite@4.3.5
+2026-11-28T16:28:05.9308108Z npm error     node_modules/@tailwindcss/vite
+2026-11-28T16:28:05.9308837Z npm error       @tailwindcss/vite@"^4.3.3" from the root project
+2026-11-28T16:28:05.9310267Z npm error     1 more (@vitejs/plugin-react)
+2026-11-28T16:28:05.9310806Z npm error
+2026-11-28T16:28:05.9311438Z npm error Fix the upstream dependency conflict, or retry
+2026-11-28T16:28:05.9312287Z npm error this command with --force or --legacy-peer-deps
+2026-11-28T16:28:05.9313414Z npm error to accept an incorrect (and potentially broken) dependency resolution.
+2026-11-28T16:28:05.9314178Z npm error
+2026-11-28T16:28:05.9314566Z npm error
+2026-11-28T16:28:05.9315076Z npm error For a full report see:
+2026-11-28T16:28:05.9316013Z npm error /home/runner/.npm/_logs/2026-11-28T16_27_56_633Z-eresolve-report.txt
+2026-11-28T16:28:05.9317392Z npm error A complete log of this run can be found in: /home/runner/.npm/_logs/2026-11-28T16_27_56_633Z-debug-0.log
+2026-11-28T16:28:05.9586770Z ##[error]Process completed with exit code 1.

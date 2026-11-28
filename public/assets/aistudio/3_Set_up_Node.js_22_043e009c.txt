@@ -1,0 +1,15 @@
+﻿2026-11-28T16:27:55.8592949Z ##[group]Run actions/setup-node@v4
+2026-11-28T16:27:55.8594305Z with:
+2026-11-28T16:27:55.8595312Z   node-version: 22
+2026-11-28T16:27:55.8596413Z   always-auth: false
+2026-11-28T16:27:55.8597539Z   check-latest: false
+2026-11-28T16:27:55.8605460Z   token: ***
+2026-11-28T16:27:55.8606702Z ##[endgroup]
+2026-11-28T16:27:55.9994681Z Found in cache @ /opt/hostedtoolcache/node/22.23.5/x64
+2026-11-28T16:27:55.9997506Z (node:2238) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-11-28T16:27:56.0000407Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-11-28T16:27:56.0002708Z ##[group]Environment details
+2026-11-28T16:27:56.3972023Z node: v22.23.5
+2026-11-28T16:27:56.3973322Z npm: 10.9.9
+2026-11-28T16:27:56.3973939Z yarn: 1.22.22
+2026-11-28T16:27:56.3975575Z ##[endgroup]

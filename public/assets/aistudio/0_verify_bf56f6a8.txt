@@ -1,0 +1,200 @@
+﻿2026-11-28T16:27:53.8381399Z Current runner version: '2.338.2'
+2026-11-28T16:27:53.8403268Z ##[group]Runner Image Provisioner
+2026-11-28T16:27:53.8404199Z Hosted Compute Agent
+2026-11-28T16:27:53.8404763Z Version: 20261111.635
+2026-11-28T16:27:53.8405389Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-11-28T16:27:53.8406121Z Build Date: 2026-11-11T01:49:01Z
+2026-11-28T16:27:53.8406760Z Worker ID: {2efdbceb-c1ea-4ec7-bf4b-362ded006c7e}
+2026-11-28T16:27:53.8407433Z Region: northcentralus
+2026-11-28T16:27:53.8408010Z Cloud: Azure
+2026-11-28T16:27:53.8408503Z ##[endgroup]
+2026-11-28T16:27:53.8410159Z ##[group]Operating System
+2026-11-28T16:27:53.8410764Z Ubuntu
+2026-11-28T16:27:53.8411280Z 26.04.1
+2026-11-28T16:27:53.8411841Z LTS
+2026-11-28T16:27:53.8412355Z ##[endgroup]
+2026-11-28T16:27:53.8413244Z ##[group]Runner Image
+2026-11-28T16:27:53.8413913Z Image: ubuntu-26.04
+2026-11-28T16:27:53.8414496Z Version: 20261122.9.1
+2026-11-28T16:27:53.8415720Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261122.9/images/ubuntu/Ubuntu2604-Readme.md
+2026-11-28T16:27:53.8417456Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261122.9
+2026-11-28T16:27:53.8418366Z ##[endgroup]
+2026-11-28T16:27:53.8419752Z ##[group]GITHUB_TOKEN Permissions
+2026-11-28T16:27:53.8421970Z Contents: read
+2026-11-28T16:27:53.8422491Z Metadata: read
+2026-11-28T16:27:53.8423053Z Packages: read
+2026-11-28T16:27:53.8423591Z ##[endgroup]
+2026-11-28T16:27:53.8425969Z Secret source: Actions
+2026-11-28T16:27:53.8426878Z Cache mode: write
+2026-11-28T16:27:53.8427728Z Prepare workflow directory
+2026-11-28T16:27:53.8784607Z Prepare all required actions
+2026-11-28T16:27:53.8853369Z Getting action download info
+2026-11-28T16:27:54.0904224Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-11-28T16:27:54.1673307Z Download action repository 'actions/setup-node@v4' (SHA:49933ea5288caeca8642d1e84afbd3f7d6820020)
+2026-11-28T16:27:54.2498210Z Download action repository 'actions/setup-python@v5' (SHA:a26af69be951a213d495a4c3e4e4022e16d87065)
+2026-11-28T16:27:54.4449752Z Complete job name: verify
+2026-11-28T16:27:54.5212509Z ##[group]Run actions/checkout@v4
+2026-11-28T16:27:54.5213320Z with:
+2026-11-28T16:27:54.5213808Z   repository: Haavishh/Botverse
+2026-11-28T16:27:54.5217373Z   token: ***
+2026-11-28T16:27:54.5217931Z   ssh-strict: true
+2026-11-28T16:27:54.5218434Z   ssh-user: git
+2026-11-28T16:27:54.5218975Z   persist-credentials: true
+2026-11-28T16:27:54.5219775Z   clean: true
+2026-11-28T16:27:54.5220277Z   sparse-checkout-cone-mode: true
+2026-11-28T16:27:54.5220896Z   fetch-depth: 1
+2026-11-28T16:27:54.5221375Z   fetch-tags: false
+2026-11-28T16:27:54.5221864Z   show-progress: true
+2026-11-28T16:27:54.5222362Z   lfs: false
+2026-11-28T16:27:54.5222816Z   submodules: false
+2026-11-28T16:27:54.5223346Z   set-safe-directory: true
+2026-11-28T16:27:54.5223895Z   allow-unsafe-pr-checkout: false
+2026-11-28T16:27:54.5224666Z ##[endgroup]
+2026-11-28T16:27:54.7578210Z Syncing repository: Haavishh/Botverse
+2026-11-28T16:27:54.7580481Z ##[group]Getting Git version info
+2026-11-28T16:27:54.7581317Z Working directory is '/home/runner/work/Botverse/Botverse'
+2026-11-28T16:27:54.7582823Z [command]/usr/bin/git version
+2026-11-28T16:27:54.7620135Z git version 2.56.1
+2026-11-28T16:27:54.7642665Z ##[endgroup]
+2026-11-28T16:27:54.7658728Z Temporarily overriding HOME='/home/runner/work/_temp/f57d7993-199f-44c3-b9a5-eef960f3f761' before making global git config changes
+2026-11-28T16:27:54.7661272Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-28T16:27:54.7664215Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/Botverse/Botverse
+2026-11-28T16:27:54.7730564Z Deleting the contents of '/home/runner/work/Botverse/Botverse'
+2026-11-28T16:27:54.7741080Z ##[group]Initializing the repository
+2026-11-28T16:27:54.7742266Z [command]/usr/bin/git init /home/runner/work/Botverse/Botverse
+2026-11-28T16:27:54.7819540Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-11-28T16:27:54.7821530Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-11-28T16:27:54.7822435Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-11-28T16:27:54.7823970Z hint: call:
+2026-11-28T16:27:54.7824480Z hint:
+2026-11-28T16:27:54.7825047Z hint: 	git config --global init.defaultBranch <name>
+2026-11-28T16:27:54.7825700Z hint:
+2026-11-28T16:27:54.7826317Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-11-28T16:27:54.7827251Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-11-28T16:27:54.7828071Z hint:
+2026-11-28T16:27:54.7828549Z hint: 	git branch -m <name>
+2026-11-28T16:27:54.7829079Z hint:
+2026-11-28T16:27:54.7830073Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-11-28T16:27:54.7841491Z Initialized empty Git repository in /home/runner/work/Botverse/Botverse/.git/
+2026-11-28T16:27:54.7850762Z [command]/usr/bin/git remote add origin https://github.com/Haavishh/Botverse
+2026-11-28T16:27:54.7911546Z ##[endgroup]
+2026-11-28T16:27:54.7913196Z ##[group]Disabling automatic garbage collection
+2026-11-28T16:27:54.7916602Z [command]/usr/bin/git config --local gc.auto 0
+2026-11-28T16:27:54.8166309Z ##[endgroup]
+2026-11-28T16:27:54.8167966Z ##[group]Setting up auth
+2026-11-28T16:27:54.8169102Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-11-28T16:27:54.8203309Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-11-28T16:27:54.8587537Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-28T16:27:54.8620478Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-11-28T16:27:54.8844538Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-28T16:27:54.8877495Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-28T16:27:54.9091164Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-11-28T16:27:54.9134957Z ##[endgroup]
+2026-11-28T16:27:54.9136584Z ##[group]Fetching the repository
+2026-11-28T16:27:54.9145634Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +f8aab2026c1d8b73d8268fd11611c7d13d3eaaac:refs/remotes/origin/main
+2026-11-28T16:27:55.7369477Z From https://github.com/Haavishh/Botverse
+2026-11-28T16:27:55.7371511Z  * [new ref]         f8aab2026c1d8b73d8268fd11611c7d13d3eaaac -> origin/main
+2026-11-28T16:27:55.7375963Z ##[endgroup]
+2026-11-28T16:27:55.7377733Z ##[group]Determining the checkout info
+2026-11-28T16:27:55.7379836Z ##[endgroup]
+2026-11-28T16:27:55.7383114Z [command]/usr/bin/git sparse-checkout disable
+2026-11-28T16:27:55.7504284Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-11-28T16:27:55.7533301Z ##[group]Checking out the ref
+2026-11-28T16:27:55.7538943Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+2026-11-28T16:27:55.8153441Z Switched to a new branch 'main'
+2026-11-28T16:27:55.8159958Z branch 'main' set up to track 'origin/main'.
+2026-11-28T16:27:55.8164671Z ##[endgroup]
+2026-11-28T16:27:55.8208266Z [command]/usr/bin/git log -1 --format=%H
+2026-11-28T16:27:55.8222651Z f8aab2026c1d8b73d8268fd11611c7d13d3eaaac
+2026-11-28T16:27:55.8592980Z ##[group]Run actions/setup-node@v4
+2026-11-28T16:27:55.8594311Z with:
+2026-11-28T16:27:55.8595318Z   node-version: 22
+2026-11-28T16:27:55.8596417Z   always-auth: false
+2026-11-28T16:27:55.8597543Z   check-latest: false
+2026-11-28T16:27:55.8605472Z   token: ***
+2026-11-28T16:27:55.8606706Z ##[endgroup]
+2026-11-28T16:27:55.9994745Z Found in cache @ /opt/hostedtoolcache/node/22.23.5/x64
+2026-11-28T16:27:55.9997593Z (node:2238) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-11-28T16:27:56.0000424Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-11-28T16:27:56.0002714Z ##[group]Environment details
+2026-11-28T16:27:56.3972185Z node: v22.23.5
+2026-11-28T16:27:56.3973338Z npm: 10.9.9
+2026-11-28T16:27:56.3973954Z yarn: 1.22.22
+2026-11-28T16:27:56.3975590Z ##[endgroup]
+2026-11-28T16:27:56.4130777Z ##[group]Run actions/setup-python@v5
+2026-11-28T16:27:56.4131241Z with:
+2026-11-28T16:27:56.4131566Z   python-version: 3.12
+2026-11-28T16:27:56.4132018Z   check-latest: false
+2026-11-28T16:27:56.4134448Z   token: ***
+2026-11-28T16:27:56.4134818Z   update-environment: true
+2026-11-28T16:27:56.4135198Z   allow-prereleases: false
+2026-11-28T16:27:56.4135575Z   freethreaded: false
+2026-11-28T16:27:56.4135969Z ##[endgroup]
+2026-11-28T16:27:56.5396371Z ##[group]Installed versions
+2026-11-28T16:27:56.5518807Z (node:2270) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-11-28T16:27:56.5520637Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-11-28T16:27:56.5521834Z Successfully set up CPython (3.12.16)
+2026-11-28T16:27:56.5522923Z ##[endgroup]
+2026-11-28T16:27:56.5692393Z ##[group]Run npm install
+2026-11-28T16:27:56.5692929Z [36;1mnpm install[0m
+2026-11-28T16:27:56.5733523Z shell: /usr/bin/bash -e {0}
+2026-11-28T16:27:56.5734002Z env:
+2026-11-28T16:27:56.5734604Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.16/x64
+2026-11-28T16:27:56.5735297Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.16/x64/lib/pkgconfig
+2026-11-28T16:27:56.5736005Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.16/x64
+2026-11-28T16:27:56.5736627Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.16/x64
+2026-11-28T16:27:56.5737205Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.16/x64
+2026-11-28T16:27:56.5737826Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.16/x64/lib
+2026-11-28T16:27:56.5738377Z ##[endgroup]
+2026-11-28T16:28:05.9290727Z npm error code ERESOLVE
+2026-11-28T16:28:05.9291736Z npm error ERESOLVE could not resolve
+2026-11-28T16:28:05.9292821Z npm error
+2026-11-28T16:28:05.9293428Z npm error While resolving: vite@8.4.0
+2026-11-28T16:28:05.9295097Z npm error Found: esbuild@0.25.12
+2026-11-28T16:28:05.9295729Z npm error node_modules/esbuild
+2026-11-28T16:28:05.9296421Z npm error   dev esbuild@"^0.25.0" from the root project
+2026-11-28T16:28:05.9297113Z npm error
+2026-11-28T16:28:05.9297708Z npm error Could not resolve dependency:
+2026-11-28T16:28:05.9298612Z npm error peerOptional esbuild@"^0.27.0 || ^0.28.0" from vite@8.4.0
+2026-11-28T16:28:05.9299219Z npm error node_modules/vite
+2026-11-28T16:28:05.9299998Z npm error   vite@"^8.3.0" from the root project
+2026-11-28T16:28:05.9300782Z npm error   peer vite@"^5.2.0 || ^6 || ^7 || ^8" from @tailwindcss/vite@4.3.5
+2026-11-28T16:28:05.9301568Z npm error   node_modules/@tailwindcss/vite
+2026-11-28T16:28:05.9302329Z npm error     @tailwindcss/vite@"^4.3.3" from the root project
+2026-11-28T16:28:05.9303044Z npm error   1 more (@vitejs/plugin-react)
+2026-11-28T16:28:05.9303537Z npm error
+2026-11-28T16:28:05.9304074Z npm error Conflicting peer dependency: esbuild@0.28.2
+2026-11-28T16:28:05.9304743Z npm error node_modules/esbuild
+2026-11-28T16:28:05.9305368Z npm error   peerOptional esbuild@"^0.27.0 || ^0.28.0" from vite@8.4.0
+2026-11-28T16:28:05.9306046Z npm error   node_modules/vite
+2026-11-28T16:28:05.9306570Z npm error     vite@"^8.3.0" from the root project
+2026-11-28T16:28:05.9307345Z npm error     peer vite@"^5.2.0 || ^6 || ^7 || ^8" from @tailwindcss/vite@4.3.5
+2026-11-28T16:28:05.9308113Z npm error     node_modules/@tailwindcss/vite
+2026-11-28T16:28:05.9308843Z npm error       @tailwindcss/vite@"^4.3.3" from the root project
+2026-11-28T16:28:05.9310278Z npm error     1 more (@vitejs/plugin-react)
+2026-11-28T16:28:05.9310813Z npm error
+2026-11-28T16:28:05.9311444Z npm error Fix the upstream dependency conflict, or retry
+2026-11-28T16:28:05.9312292Z npm error this command with --force or --legacy-peer-deps
+2026-11-28T16:28:05.9313422Z npm error to accept an incorrect (and potentially broken) dependency resolution.
+2026-11-28T16:28:05.9314184Z npm error
+2026-11-28T16:28:05.9314570Z npm error
+2026-11-28T16:28:05.9315099Z npm error For a full report see:
+2026-11-28T16:28:05.9316066Z npm error /home/runner/.npm/_logs/2026-11-28T16_27_56_633Z-eresolve-report.txt
+2026-11-28T16:28:05.9317399Z npm error A complete log of this run can be found in: /home/runner/.npm/_logs/2026-11-28T16_27_56_633Z-debug-0.log
+2026-11-28T16:28:05.9586810Z ##[error]Process completed with exit code 1.
+2026-11-28T16:28:05.9772900Z Post job cleanup.
+2026-11-28T16:28:06.0589944Z [command]/usr/bin/git version
+2026-11-28T16:28:06.0632912Z git version 2.56.1
+2026-11-28T16:28:06.0672165Z Temporarily overriding HOME='/home/runner/work/_temp/b1749622-46ab-4736-8754-1e144246e5ef' before making global git config changes
+2026-11-28T16:28:06.0673272Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-28T16:28:06.0678033Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/Botverse/Botverse
+2026-11-28T16:28:06.0716002Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-11-28T16:28:06.0750565Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-11-28T16:28:06.1025941Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-28T16:28:06.1051105Z http.https://github.com/.extraheader
+2026-11-28T16:28:06.1061140Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-11-28T16:28:06.1103032Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-11-28T16:28:06.1340748Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-28T16:28:06.1382021Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-28T16:28:06.1768348Z Cleaning up orphan processes
+2026-11-28T16:28:06.2115159Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4, actions/setup-python@v5. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

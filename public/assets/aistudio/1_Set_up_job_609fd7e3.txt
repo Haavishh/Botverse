@@ -1,0 +1,35 @@
+﻿2026-11-28T16:27:53.8381006Z Current runner version: '2.338.2'
+2026-11-28T16:27:53.8403229Z ##[group]Runner Image Provisioner
+2026-11-28T16:27:53.8404188Z Hosted Compute Agent
+2026-11-28T16:27:53.8404760Z Version: 20261111.635
+2026-11-28T16:27:53.8405385Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-11-28T16:27:53.8406118Z Build Date: 2026-11-11T01:49:01Z
+2026-11-28T16:27:53.8406756Z Worker ID: {2efdbceb-c1ea-4ec7-bf4b-362ded006c7e}
+2026-11-28T16:27:53.8407430Z Region: northcentralus
+2026-11-28T16:27:53.8408006Z Cloud: Azure
+2026-11-28T16:27:53.8408500Z ##[endgroup]
+2026-11-28T16:27:53.8410144Z ##[group]Operating System
+2026-11-28T16:27:53.8410761Z Ubuntu
+2026-11-28T16:27:53.8411278Z 26.04.1
+2026-11-28T16:27:53.8411838Z LTS
+2026-11-28T16:27:53.8412353Z ##[endgroup]
+2026-11-28T16:27:53.8413228Z ##[group]Runner Image
+2026-11-28T16:27:53.8413904Z Image: ubuntu-26.04
+2026-11-28T16:27:53.8414486Z Version: 20261122.9.1
+2026-11-28T16:27:53.8415514Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261122.9/images/ubuntu/Ubuntu2604-Readme.md
+2026-11-28T16:27:53.8417446Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261122.9
+2026-11-28T16:27:53.8418363Z ##[endgroup]
+2026-11-28T16:27:53.8419693Z ##[group]GITHUB_TOKEN Permissions
+2026-11-28T16:27:53.8421959Z Contents: read
+2026-11-28T16:27:53.8422487Z Metadata: read
+2026-11-28T16:27:53.8423049Z Packages: read
+2026-11-28T16:27:53.8423587Z ##[endgroup]
+2026-11-28T16:27:53.8425948Z Secret source: Actions
+2026-11-28T16:27:53.8426874Z Cache mode: write
+2026-11-28T16:27:53.8427720Z Prepare workflow directory
+2026-11-28T16:27:53.8784574Z Prepare all required actions
+2026-11-28T16:27:53.8853331Z Getting action download info
+2026-11-28T16:27:54.0904196Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-11-28T16:27:54.1673287Z Download action repository 'actions/setup-node@v4' (SHA:49933ea5288caeca8642d1e84afbd3f7d6820020)
+2026-11-28T16:27:54.2498172Z Download action repository 'actions/setup-python@v5' (SHA:a26af69be951a213d495a4c3e4e4022e16d87065)
+2026-11-28T16:27:54.4449726Z Complete job name: verify
