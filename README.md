@@ -18,7 +18,7 @@
 </p>
 
 > [!NOTE]
-> **Linux-Only & Open for Testing:** Botverse is currently built and tested for **Linux only** (Debian / Ubuntu / Flatpak). The project is in active early testing—if you try it out and run into any quirks, crashes, or UI glitches, please feel free to open a [GitHub Issue](https://github.com/SharperTechno/botverse/issues) with your distro and steps to reproduce. Bug reports and honest feedback are genuinely appreciated!
+> **Linux-Only & Open for Testing:** Botverse is currently built and tested for **Linux only** (Debian / Ubuntu / Flatpak). The project is in active early testing—if you try it out and run into any quirks, crashes, or UI glitches, please feel free to open a [GitHub Issue](https://github.com/Haavishh/Botverse/issues) with your distro and steps to reproduce. Bug reports and honest feedback are genuinely appreciated!
 
 ---
 
@@ -45,8 +45,8 @@ It ships with two runtimes sharing the **exact same zero-dependency HTML/CSS/JS 
 Requires **Node.js 22+**.
 
 ```bash
-git clone https://github.com/SharperTechno/botverse.git
-cd botverse
+git clone https://github.com/Haavishh/Botverse.git
+cd Botverse
 npm install
 npm run install:browser   # Optional: installs Lightpanda headless virtual browser
 npm run dev
@@ -62,12 +62,20 @@ NODE_ENV=production npm start
 
 ## Quick Start (Native Desktop App — Linux Only)
 
-Requires **Linux** and **Python 3.10+**.
+Requires **Linux** (64-bit) and **Python 3.10+** when running from source.
 
-### Debian / Ubuntu (XFCE / X11)
+### Option 1: Flatpak Bundle (Any Linux Distro)
+If a `.flatpak` bundle is attached on [GitHub Releases](https://github.com/Haavishh/Botverse/releases), download `Botverse.flatpak` and install it locally:
 ```bash
-cd botverse_desktop
-chmod +x scripts/setup_debian_xfce.sh scripts/launch_linux.sh
+flatpak install --user ./Botverse.flatpak
+flatpak run io.github.sharpertechno.Botverse
+```
+
+### Option 2: Run from Source (Debian / Ubuntu / XFCE)
+```bash
+git clone https://github.com/Haavishh/Botverse.git
+cd Botverse/botverse_desktop
+chmod +x scripts/setup_debian_xfce.sh scripts/launch_linux.sh scripts/install_lightpanda.sh
 ./scripts/setup_debian_xfce.sh
 ./scripts/launch_linux.sh
 ```

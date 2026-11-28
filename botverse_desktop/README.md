@@ -15,7 +15,9 @@ Lightweight, local-first multi-agent AI workspace engineered for Linux (GTK3 + W
 
 ## Quick Start on Debian XFCE
 ```bash
-cd botverse_desktop
+git clone https://github.com/Haavishh/Botverse.git
+cd Botverse/botverse_desktop
 chmod +x scripts/setup_debian_xfce.sh scripts/launch_linux.sh scripts/install_lightpanda.sh
 ./scripts/setup_debian_xfce.sh   # Also installs Lightpanda headless virtual browser
 ./scripts/launch_linux.sh
+```
