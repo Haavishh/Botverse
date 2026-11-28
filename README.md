@@ -64,10 +64,12 @@ NODE_ENV=production npm start
 
 Requires **Linux** (64-bit) and **Python 3.10+** when running from source.
 
-### Option 1: Flatpak Bundle (Any Linux Distro)
-If a `.flatpak` bundle is attached on [GitHub Releases](https://github.com/Haavishh/Botverse/releases), download `Botverse.flatpak` and install it locally:
+### Option 1: Flatpak Bundle (Recommended — Any Linux Distro)
+Download `Botverse.flatpak` from the [Latest Release](https://github.com/Haavishh/Botverse/releases/latest) or run:
 ```bash
-flatpak install --user ./Botverse.flatpak
+flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+curl -fLO https://github.com/Haavishh/Botverse/releases/latest/download/Botverse.flatpak
+flatpak install --user -y ./Botverse.flatpak
 flatpak run io.github.sharpertechno.Botverse
 ```
 

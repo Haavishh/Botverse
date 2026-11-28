@@ -1,0 +1,142 @@
+name: Release Flatpak
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional tag name (e.g. v1.0.0) to publish a GitHub Release; leave blank to build artifact only'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-flatpak:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Flatpak & flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder elfutils
+
+      - name: Add Flathub & install GNOME 47 runtime/SDK
+        run: |
+          flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install -y --user --noninteractive flathub org.gnome.Platform//47 org.gnome.Sdk//47
+
+      - name: Stage Flatpak sources, Python wheels & Lightpanda
+        run: |
+          mkdir -p flatpak-stage/wheels
+          cp -r botverse_desktop flatpak-stage/botverse_desktop
+          rm -rf flatpak-stage/botverse_desktop/.venv flatpak-stage/botverse_desktop/tests flatpak-stage/botverse_desktop/__pycache__
+
+          python -m pip install --upgrade pip
+          pip download -r flatpak-stage/botverse_desktop/requirements.txt setuptools wheel -d flatpak-stage/wheels
+
+          if curl -fsSL -o flatpak-stage/botverse_desktop/lightpanda https://github.com/lightpanda-io/browser/releases/download/nightly/lightpanda-x86_64-linux; then
+            chmod +x flatpak-stage/botverse_desktop/lightpanda
+          else
+            echo "Warning: Lightpanda download failed; continuing with HTTP fallback."
+            rm -f flatpak-stage/botverse_desktop/lightpanda
+          fi
+
+          cat << 'EOF' > flatpak-stage/io.github.sharpertechno.Botverse.desktop
+          [Desktop Entry]
+          Type=Application
+          Name=Botverse
+          Comment=Local-first multi-agent AI workspace
+          Exec=botverse
+          Icon=io.github.sharpertechno.Botverse
+          Terminal=false
+          Categories=Development;Utility;
+          StartupNotify=true
+          EOF
+
+          cat << 'EOF' > flatpak-stage/io.github.sharpertechno.Botverse.yml
+          app-id: io.github.sharpertechno.Botverse
+          runtime: org.gnome.Platform
+          runtime-version: '47'
+          sdk: org.gnome.Sdk
+          command: botverse
+          finish-args:
+            - --share=ipc
+            - --share=network
+            - --socket=x11
+            - --socket=wayland
+            - --device=dri
+            - --filesystem=home
+            - --talk-name=org.freedesktop.Notifications
+          modules:
+            - name: python-deps
+              buildsystem: simple
+              build-commands:
+                - PYVER="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+                - pip3 install --verbose --exists-action=i --no-index --find-links=file://${PWD}/wheels --prefix=${FLATPAK_DEST} setuptools wheel
+                - PYTHONPATH="${FLATPAK_DEST}/lib/python${PYVER}/site-packages:${PYTHONPATH:-}" pip3 install --verbose --exists-action=i --no-index --find-links=file://${PWD}/wheels --prefix=${FLATPAK_DEST} --no-build-isolation -r botverse_desktop/requirements.txt
+              sources:
+                - type: dir
+                  path: wheels
+                  dest: wheels
+                - type: file
+                  path: botverse_desktop/requirements.txt
+                  dest: botverse_desktop
+            - name: botverse
+              buildsystem: simple
+              build-commands:
+                - mkdir -p /app/botverse_desktop /app/bin /app/share/applications /app/share/icons/hicolor/scalable/apps
+                - cp -r botverse_desktop/. /app/botverse_desktop/
+                - test -f /app/botverse_desktop/lightpanda && chmod +x /app/botverse_desktop/lightpanda || true
+                - |
+                  cat << 'WRAPPER' > /app/bin/botverse
+                  #!/bin/sh
+                  PYVER="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+                  export PYTHONPATH="/app/lib/python${PYVER}/site-packages:${PYTHONPATH:-}"
+                  export LIGHTPANDA_PATH=/app/botverse_desktop/lightpanda
+                  exec python3 /app/botverse_desktop/app.py "$@"
+                  WRAPPER
+                - chmod +x /app/bin/botverse
+                - install -Dm644 io.github.sharpertechno.Botverse.desktop /app/share/applications/io.github.sharpertechno.Botverse.desktop
+                - install -Dm644 botverse_desktop/assets/botverse.svg /app/share/icons/hicolor/scalable/apps/io.github.sharpertechno.Botverse.svg
+              sources:
+                - type: dir
+                  path: botverse_desktop
+                  dest: botverse_desktop
+                - type: file
+                  path: io.github.sharpertechno.Botverse.desktop
+          EOF
+
+      - name: Build Botverse.flatpak bundle
+        run: |
+          cd flatpak-stage
+          flatpak-builder --force-clean --user --repo=repo build-dir io.github.sharpertechno.Botverse.yml
+          flatpak build-bundle repo ../Botverse.flatpak io.github.sharpertechno.Botverse
+          ls -lh ../Botverse.flatpak
+
+      - name: Upload Flatpak build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Botverse-flatpak-x86_64
+          path: Botverse.flatpak
+
+      - name: Publish GitHub Release with Botverse.flatpak
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
+          name: Botverse ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }} (Linux x86_64)
+          generate_release_notes: true
+          prerelease: true
+          files: |
+            Botverse.flatpak
