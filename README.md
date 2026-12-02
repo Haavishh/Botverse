@@ -40,6 +40,20 @@ It ships with two runtimes sharing the **exact same zero-dependency HTML/CSS/JS 
 - **SQLite WAL + FTS5 Memory & Rolling Compaction:** Persistent full-text memory search across sessions, online SQLite backups, and automatic rolling conversation compaction.
 - **`SKILL.md` & `.zip` Skill Packages:** Drop in flat `.md` files, Claude-style `skills/<slug>/SKILL.md` folders (with optional `references/`, `scripts/`, `assets/`), or import `.zip` skill packages with zip-slip protection.
 - **Scheduled Routines & Procedural CRT Avatars:** Run recurring or one-shot agent prompts with native desktop notifications, paired with lightweight procedural SVG robot avatars and live routing indicators.
+- **Workspace Background & Font Customization:** Personalize the workspace theme with built-in background presets (or a custom color picker) and selectable UI/editorial/monospace fonts, paired with a compact icon-only sidebar utility bar.
+
+## Recent Updates (v1.1.0)
+
+### New Features
+- **Workspace Background & Font Controls:** Change workspace backgrounds (`Default`, `Midnight`, `Emerald`, `Warm`, `Grid`, or custom color) and typography (`Default`, `Inter`, `Space Grotesk`, `Serif`, `Mono`, `System`) directly from **Settings → General** in both Web and Desktop modes.
+- **Icon-Only Sidebar Quick Controls:** Replaced text buttons next to Settings with compact icon triggers—a stylized serif **B** monogram for Agents/Bots, a **key** icon for API Keys, and the Settings gear.
+- **Simplified Model Routes UI:** Consolidated built-in provider families into a single card per provider with an inline model selector, and modularized the desktop Settings UI into `botverse_desktop/ui/settings.js`.
+
+### Bug Fixes
+- **Resolved `isBotWorking is not defined` Errors:** Properly defined and exposed `isBotWorking` globally in the desktop UI to eliminate repeated runtime reference errors.
+- **Windows 11 SQLite Cleanup (`WinError 32`):** Promptly close SQLite connections in `botverse_desktop/knowledge.py` on shutdown and test teardown so temporary databases unlock cleanly.
+- **Cross-Platform Forbidden Path Guard:** Enforced both Windows system directory checks and POSIX protected prefix checks in `botverse_desktop/paths.py` regardless of host OS.
+- **Windows Lightpanda Binary Resolution:** Added `.exe` / `.cmd` detection in `botverse_desktop/browser.py` and Windows mock binary support in the unit test suite.
 
 ## Quick Start (Web Mode)
 

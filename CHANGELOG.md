@@ -2,6 +2,22 @@
 
 All notable changes to **Botverse** are documented in this file.
 
+## [1.1.0] - 2026-12-02
+
+### Added
+- **Workspace Background & Font Customization:** Added persistent **Workspace Background** presets (`Default`, `Midnight`, `Emerald`, `Warm`, `Grid`, and `Custom` color picker) and **Workspace Font** options (`Default`, `Inter`, `Space Grotesk`, `Serif`, `Mono`, and `System`) in **Settings → General** across both the Web and Native Desktop apps.
+- **Icon-Only Sidebar Quick Actions:** Replaced text labels beside the Settings trigger with clean icon-only controls featuring a stylized serif **"B"** monogram logo (Agents/Bots), a **key** logo (API Keys), and the Settings gear icon.
+
+### Changed
+- **Consolidated Model Route Cards:** Streamlined **Settings → API Keys** so each built-in provider family renders a single card with its inline model `<select>` menu rather than cluttering the list with duplicate provider options.
+- **Modularized Desktop Settings UI:** Extracted the Settings Modal and `renderConnectionsTab` logic from `botverse_desktop/ui/app.js` into a standalone `botverse_desktop/ui/settings.js` script loaded ahead of `app.js`, preserving global `window` bindings (`openSettingsModal`, `closeSettingsModal`, `renderConnectionsTab`, `isBotWorking`).
+
+### Fixed
+- **Fixed Repeated `isBotWorking is not defined` Error:** Properly declared and exposed `isBotWorking` globally in the desktop UI (`botverse_desktop/ui/app.js`), resolving recurring runtime `ReferenceError` alerts during agent status polling.
+- **Fixed Windows 11 SQLite File Lock (`WinError 32`):** Closed all `sqlite3.connect(...)` handles promptly in `botverse_desktop/knowledge.py` with explicit `.close()` cleanup during app shutdown and test teardown so `code_knowledge.db` no longer triggers `PermissionError: [WinError 32]`.
+- **Fixed Cross-Platform Forbidden Path Validation:** Updated `is_forbidden_project_dir()` in `botverse_desktop/paths.py` to block both Windows system paths (`SystemRoot`, `ProgramFiles`, `ProgramFiles(x86)`, drive roots) and POSIX protected paths (`/etc`, `/usr`, `/var`, `/bin`, `/sbin`, `/dev`, `/proc`, `/sys`, `/root`) regardless of host OS.
+- **Fixed Windows Lightpanda Binary Detection:** Updated `botverse_desktop/browser.py` to resolve `lightpanda.exe` / `lightpanda.cmd` on Windows (`os.name == "nt"`) and updated the virtual browser test suite to generate a `.cmd` mock executable on Windows.
+
 ## [1.0.0] - 2026-12-01
 
 ### Added
