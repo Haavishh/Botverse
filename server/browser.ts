@@ -2,6 +2,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { validatePublicUrl } from '../src/lib/routing';
 import { DATA_ROOT } from './sandbox';
@@ -51,7 +52,10 @@ export function findLightpandaBinary(): string | null {
     return isExecutableFile(envPath) ? envPath : null;
   }
 
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
   const candidates: string[] = [
+    path.join(moduleDir, binName),
+    path.join(moduleDir, '..', 'botverse_desktop', binName),
     path.join(DATA_ROOT, 'bin', binName),
     path.join(os.homedir(), '.local', 'bin', binName),
     '/usr/local/bin/lightpanda',

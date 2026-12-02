@@ -78,6 +78,8 @@ jobs:
             - --device=dri
             - --filesystem=home
             - --talk-name=org.freedesktop.Notifications
+            - --talk-name=org.freedesktop.portal.Desktop
+            - --talk-name=org.freedesktop.portal.OpenURI
           modules:
             - name: python-deps
               buildsystem: simple
@@ -103,7 +105,9 @@ jobs:
                   #!/bin/sh
                   PYVER="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
                   export PYTHONPATH="/app/lib/python${PYVER}/site-packages:${PYTHONPATH:-}"
-                  export LIGHTPANDA_PATH=/app/botverse_desktop/lightpanda
+                  if [ -x /app/botverse_desktop/lightpanda ]; then
+                    export LIGHTPANDA_PATH=/app/botverse_desktop/lightpanda
+                  fi
                   exec python3 /app/botverse_desktop/app.py "$@"
                   WRAPPER
                 - chmod +x /app/bin/botverse

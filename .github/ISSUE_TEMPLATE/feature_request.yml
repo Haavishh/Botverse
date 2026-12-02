@@ -1,0 +1,29 @@
+name: Feature Request
+description: Propose a new tool, provider adapter, routing improvement, or UI feature
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Summary
+      description: Describe the capability you would like to add to Botverse.
+    validations:
+      required: true
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Target Runtime(s)
+      options:
+        - Both Web & Desktop (Recommended)
+        - Web Mode only
+        - Linux Desktop only
+    validations:
+      required: true
+  - type: textarea
+    id: rationale
+    attributes:
+      label: Problem / Use Case
+      description: What workflow does this unlock or improve?
+    validations:
+      required: true

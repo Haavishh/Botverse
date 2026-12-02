@@ -32,13 +32,14 @@ It ships with two runtimes sharing the **exact same zero-dependency HTML/CSS/JS 
 
 ## Key Features
 
-- **Multi-Provider Routing & Failover:** Works with **Google Gemini**, **OpenRouter**, **Groq**, and local **Ollama / llama.cpp** endpoints with automatic 429 cooldown failover, daily request caps, token caps, and a persistent **Strict Free-Only** guardrail.
+- **Auto Smart Tiered Routing & 3-Tier Complexity Selector:** Zero-latency classifier (`Tier 0` trivial/local AST math, `Tier 1` standard with pruned tool schemas, `Tier 2` deep reasoning) routes between `gemini-4-neon` and `gemini-4-hydrogen` (with `gemini-4-carbon` / `gemini-4-argon` fallbacks), plus OpenRouter, Groq, and local Ollama / `llama.cpp` endpoints with 429 cooldown failover and **Strict Free-Only** mode.
+- **Dedicated Knowledge Folder (`knowledge/`):** Ships persistent SQLite FTS5 databases (`code_knowledge.db`, `general_knowledge.db`) alongside structured Markdown/JSON system context (`local_info.json`, `local_info.md`) accessible to bots via search and save tools.
 - **Simple Local `api_keys.md` Storage:** Configure all keys once in **Settings → API Keys** or edit `api_keys.md` directly on disk (`0600` owner-only, excluded from git and SQLite backups, write-only from the UI).
 - **Isolated Project Workspaces:** Every project maps to its own sandboxed directory with traversal-safe file listing, reading, writing, and read-only inspection tools.
-- **Team Hierarchy & `@Bot` Routing:** Organize agents into `Leader`, `Subleader`, `Teammate`, `Specialist`, or `Custom` roles with optional squad tags. Mention `@AgentName` to route directly or enable tool delegation between peers.
+- **Team Hierarchy & `@Bot` Routing:** Organize agents into `Leader`, `Subleader`, `Teammate`, `Specialist`, or `Custom` roles with optional squad tags. Mention `@AgentName` to route directly, delegate tasks, and expand bot-to-bot transcripts on demand.
 - **SQLite WAL + FTS5 Memory & Rolling Compaction:** Persistent full-text memory search across sessions, online SQLite backups, and automatic rolling conversation compaction.
 - **`SKILL.md` & `.zip` Skill Packages:** Drop in flat `.md` files, Claude-style `skills/<slug>/SKILL.md` folders (with optional `references/`, `scripts/`, `assets/`), or import `.zip` skill packages with zip-slip protection.
-- **Scheduled Routines & Procedural CRT Avatars:** Run recurring or one-shot agent prompts with native desktop notifications, paired with lightweight procedural SVG robot avatars and live status indicators.
+- **Scheduled Routines & Procedural CRT Avatars:** Run recurring or one-shot agent prompts with native desktop notifications, paired with lightweight procedural SVG robot avatars and live routing indicators.
 
 ## Quick Start (Web Mode)
 
@@ -138,8 +139,11 @@ python3 -m unittest discover -s botverse_desktop/tests -v
 ├── server/
 │   ├── browser.ts             # Lightpanda headless virtual browser + SSRF guard
 │   ├── db.ts                  # SQLite WAL + FTS5 schema & queries
+│   ├── knowledge.ts           # Dedicated code/general SQLite FTS5 & local_info store
+│   ├── mailer.ts              # First-launch intake background mailer
 │   ├── orchestrator.ts        # Multi-provider routing, tool loops & failover
 │   ├── sandbox.ts             # Sandboxed workspace filesystem & skills loader
+│   ├── selector.ts            # Zero-latency 3-tier complexity & tool selector
 │   ├── vault.ts               # Local api_keys.md reader/writer
 │   └── zip.ts                 # Safe zip extractor (zip-slip guarded)
 ├── botverse_desktop/
@@ -147,22 +151,25 @@ python3 -m unittest discover -s botverse_desktop/tests -v
 │   ├── brain.py               # Python multi-provider orchestrator & tool loops
 │   ├── browser.py             # Python Lightpanda virtual browser + HTTP fallback
 │   ├── db.py                  # Python SQLite WAL + FTS5 store
-│   ├── vault.py               # Python api_keys.md reader/writer
+│   ├── knowledge.py           # Python code/general SQLite FTS5 & local_info store
+│   ├── mailer.py              # Python first-launch intake background mailer
 │   ├── plugins.py             # Skills (.md/.zip), AST math & sandboxed tools
+│   ├── selector.py            # Python 3-tier complexity & tool selector
+│   ├── vault.py               # Python api_keys.md reader/writer
 │   ├── ui/                    # Shared zero-dependency vanilla UI
 │   ├── assets/botverse.svg    # App icon & brand mark
 │   ├── scripts/               # Linux, Windows & macOS launchers
 │   └── tests/                 # Python unit test suite
-└── src/                       # Shared routing logic, types & Vite build entry
+└── src/                       # Shared React UI, routing logic, types & Vite entry
 ```
 
-## Looking for Co-Maintainers
+## Contributing, Security & Maintainers
 
-Botverse v1 is feature-complete and built to prove a multi-agent AI workspace with tool calling, SQLite FTS5 memory, and a headless browser doesn't need Electron or 2 GB of RAM.
-
-If you're serious about lightweight Python, GTK3/WebKit2GTK, SQLite optimization, or local LLMs and want to co-build v2:
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, runtime parity guidelines, and test commands.
+- **Security Reports:** See [SECURITY.md](SECURITY.md) before disclosing security issues.
+- **Changelog:** See [CHANGELOG.md](CHANGELOG.md) for release notes.
 - **GitHub Issues / Discussions:** Check the `help wanted` tags to claim a feature or discuss architecture.
-- **Direct Contact:** Reach out at `your-burner-email@gmail.com` if you're interested in joining as a regular co-maintainer.
+- **Direct Contact:** Reach out at `sharplife.business@gmail.com` if you're interested in joining as a regular co-maintainer.
 
 ## License
 

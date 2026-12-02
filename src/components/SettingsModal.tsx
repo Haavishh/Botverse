@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import {
   Check,
   Clock,
@@ -10,10 +10,15 @@ import {
   Settings,
   Sparkles,
   Trash2,
+  Upload,
+  Volume2,
   Webhook,
   X,
 } from 'lucide-react';
 import { botverseApi } from '../lib/api';
+import { playSoundEffect } from '../lib/soundEffects';
+import { formatByteSize, isLocalModelFileName, readLocalModelFilePayload } from '../lib/localModelFile';
+import { AGENT_PERSONALITIES, normalizePersonality, type AgentPersonalityId } from '../lib/personalities';
 import { detectProviderConfig } from '../lib/routing';
 import {
   ALL_BOT_TOOLS,
@@ -21,14 +26,23 @@ import {
   type AvatarState,
   type Bot,
   type BotToolId,
+  type DiscoveredLocalModel,
+  type FontFamilyPreset,
+  type GpuMode,
+  type GpuProfile,
+  type MemoryDistributionSummary,
   type MemoryItem,
   type Project,
   type ProviderProfile,
   type ScheduledJob,
+  type SearchHistoryEntry,
   type SkillFile,
   type WebhookPlugin,
+  type WorkspaceBackground,
 } from '../types/botverse';
 import type { SettingsTab } from './LeftRail';
+import { AgentEfficiencyCharts } from './AgentEfficiencyCharts';
+import { bucketFilterKey, MemoryDistributionChart } from './MemoryDistributionChart';
 import { ProceduralAvatar } from './ProceduralAvatar';
 
 interface SettingsModalProps {
@@ -36,6 +50,7 @@ interface SettingsModalProps {
   initialTab: SettingsTab;
   onClose: () => void;
   bots: Bot[];
+  activeBotId: number | null;
   projects: Project[];
   activeProjectId: number | null;
   providers: ProviderProfile[];
@@ -43,9 +58,11 @@ interface SettingsModalProps {
   skills: SkillFile[];
   plugins: WebhookPlugin[];
   settings: AppSettings;
+  gpuProfile: GpuProfile | null;
   dbPath: string;
   onRefreshAll: () => Promise<void>;
   onBotCreated: (bot: Bot) => void;
+  onRequestDeleteBot?: (bot: Bot) => void;
   onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void>;
 }
 
@@ -56,6 +73,7 @@ export function SettingsModal({
   initialTab,
   onClose,
   bots,
+  activeBotId,
   projects,
   activeProjectId,
   providers,
@@ -63,15 +81,17 @@ export function SettingsModal({
   skills,
   plugins,
   settings,
+  gpuProfile,
   dbPath,
   onRefreshAll,
   onBotCreated,
+  onRequestDeleteBot,
   onUpdateSettings,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  // Connections state
+  // Connections & Local Model drag-and-drop state
   const [connHint, setConnHint] = useState('');
   const [connLabel, setConnLabel] = useState('');
   const [connType, setConnType] = useState<'gemini' | 'openai_compat' | 'local'>('local');
@@ -82,12 +102,25 @@ export function SettingsModal({
   const [connFree, setConnFree] = useState(true);
   const [testingId, setTestingId] = useState<number | null>(null);
   const [testResults, setTestResults] = useState<Record<number, { ok: boolean; latencyMs: number; message: string }>>({});
+  const [localDropUrl, setLocalDropUrl] = useState('http://127.0.0.1:11434/v1');
+  const [assignLocalToActive, setAssignLocalToActive] = useState(true);
+  const [localDragActive, setLocalDragActive] = useState(false);
+  const [importingLocal, setImportingLocal] = useState(false);
+  const [scanningLocal, setScanningLocal] = useState(false);
+  const [discoveredLocal, setDiscoveredLocal] = useState<{
+    models: DiscoveredLocalModel[];
+    ollamaOnline: boolean;
+    llamaServerOnline: boolean;
+    llamaCliAvailable: boolean;
+  } | null>(null);
+  const localModelFileRef = useRef<HTMLInputElement | null>(null);
 
   // Agents form state
   const [editingBotId, setEditingBotId] = useState<number | null>(null);
   const [botName, setBotName] = useState('');
   const [botDesc, setBotDesc] = useState('');
   const [botPrompt, setBotPrompt] = useState('');
+  const [botPersonality, setBotPersonality] = useState<AgentPersonalityId>('neutral');
   const [botProviderId, setBotProviderId] = useState<string>('');
   const [botTools, setBotTools] = useState<BotToolId[]>(['files', 'memory', 'python_eval']);
   const [botHue, setBotHue] = useState(215);
@@ -105,11 +138,17 @@ export function SettingsModal({
   const [skillFilename, setSkillFilename] = useState('');
   const [skillContent, setSkillContent] = useState('');
 
-  // Memory state
+  // Memory & Search History state
   const [memQuery, setMemQuery] = useState('');
   const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [memDistribution, setMemDistribution] = useState<MemoryDistributionSummary | null>(null);
+  const [memFolderFilter, setMemFolderFilter] = useState('');
   const [newFact, setNewFact] = useState('');
   const [newCategory, setNewCategory] = useState('architecture');
+  const [newMemProjectId, setNewMemProjectId] = useState<string>(activeProjectId ? String(activeProjectId) : 'global');
+  const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>([]);
+  const [searchPruneAge, setSearchPruneAge] = useState<'1' | '7' | '30' | 'all'>('7');
+  const [pruningSearchHistory, setPruningSearchHistory] = useState(false);
 
   // Plugin state
   const [pluginName, setPluginName] = useState('');
@@ -120,11 +159,17 @@ export function SettingsModal({
   // General state
   const [emailDraft, setEmailDraft] = useState(settings.user_email);
   const [maxTokensDraft, setMaxTokensDraft] = useState(settings.max_output_tokens || 0);
+  const [soundVolumeDraft, setSoundVolumeDraft] = useState(settings.sound_volume ?? 55);
+  const [bgColorDraft, setBgColorDraft] = useState(settings.workspace_bg_color || '#121316');
 
   useEffect(() => {
     setTab(initialTab);
     setFeedback(null);
   }, [initialTab, open]);
+
+  useEffect(() => {
+    setNewMemProjectId(activeProjectId ? String(activeProjectId) : 'global');
+  }, [activeProjectId]);
 
   useEffect(() => {
     setEmailDraft(settings.user_email);
@@ -135,8 +180,17 @@ export function SettingsModal({
   }, [settings.max_output_tokens]);
 
   useEffect(() => {
+    setSoundVolumeDraft(settings.sound_volume ?? 55);
+  }, [settings.sound_volume]);
+
+  useEffect(() => {
+    setBgColorDraft(settings.workspace_bg_color || '#121316');
+  }, [settings.workspace_bg_color]);
+
+  useEffect(() => {
     if (open && tab === 'memory') {
-      void loadMemories(memQuery);
+      void loadMemories(memQuery, memFolderFilter);
+      void loadSearchHistory();
     }
   }, [open, tab]);
 
@@ -149,12 +203,65 @@ export function SettingsModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  const loadMemories = async (q = '') => {
+  const loadSearchHistory = async () => {
     try {
-      const res = await botverseApi.searchMemories(q);
+      const res = await botverseApi.listSearchHistory({ limit: 50 });
+      setSearchHistory(res.entries ?? []);
+    } catch {
+      setSearchHistory([]);
+    }
+  };
+
+  const loadMemories = async (q = '', folderFilter = memFolderFilter) => {
+    try {
+      const res = await botverseApi.searchMemories(q, folderFilter || null);
       setMemories(res.memories);
+      if (res.distribution) {
+        setMemDistribution(res.distribution);
+      } else {
+        const dist = await botverseApi.getMemoryDistribution();
+        setMemDistribution(dist);
+      }
+      if (q.trim()) {
+        void loadSearchHistory();
+      }
     } catch {
       setMemories([]);
+    }
+  };
+
+  const handleDeleteSearchHistoryEntry = async (entryId: number) => {
+    try {
+      await botverseApi.deleteSearchHistoryEntry(entryId);
+      setSearchHistory((prev) => prev.filter((item) => item.id !== entryId));
+      playSoundEffect('delete');
+    } catch (err) {
+      playSoundEffect('error');
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Could not delete search history item.' });
+    }
+  };
+
+  const handlePruneSearchHistory = async () => {
+    setPruningSearchHistory(true);
+    setFeedback(null);
+    try {
+      const options =
+        searchPruneAge === 'all' ? { clearAll: true } : { olderThanDays: Number(searchPruneAge) };
+      const res = await botverseApi.pruneSearchHistory(options);
+      setSearchHistory(res.entries ?? []);
+      if (res.deletedCount > 0) playSoundEffect('delete');
+      setFeedback({
+        kind: 'ok',
+        text:
+          res.deletedCount > 0
+            ? `Deleted ${res.deletedCount} search history item(s).`
+            : 'No search history entries matched that age range.',
+      });
+    } catch (err) {
+      playSoundEffect('error');
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Could not prune search history.' });
+    } finally {
+      setPruningSearchHistory(false);
     }
   };
 
@@ -189,8 +296,10 @@ export function SettingsModal({
       setConnHint('');
       setConnLabel('');
       await onRefreshAll();
+      playSoundEffect('success');
       setFeedback({ kind: 'ok', text: 'Connection profile added to router.' });
     } catch (err) {
+      playSoundEffect('error');
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Failed to add connection.' });
     }
   };
@@ -211,11 +320,86 @@ export function SettingsModal({
     }
   };
 
+  const activeBot = bots.find((b) => b.id === activeBotId) ?? null;
+  const localProviders = providers.filter((p) => p.provider_type === 'local');
+  const cloudProviders = providers.filter((p) => p.provider_type !== 'local');
+
+  const handleAssignBotProvider = async (botId: number, providerId: number | null) => {
+    setFeedback(null);
+    try {
+      const updated = await botverseApi.updateBot(botId, { provider_id: providerId });
+      await onRefreshAll();
+      const prov = providerId !== null ? providers.find((p) => p.id === providerId) : null;
+      setFeedback({
+        kind: 'ok',
+        text: prov ? `${updated.name} is now pinned to ${prov.label}.` : `${updated.name} now uses Auto-Route.`,
+      });
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Could not update bot API.' });
+    }
+  };
+
+  const handleImportLocalFile = async (file: File) => {
+    if (!isLocalModelFileName(file.name)) {
+      setFeedback({
+        kind: 'err',
+        text: 'Drop a local model file (.gguf, .ggml, .bin, .safetensors, .onnx, or Modelfile).',
+      });
+      return;
+    }
+    setImportingLocal(true);
+    setFeedback(null);
+    try {
+      const payload = await readLocalModelFilePayload(file, {
+        baseUrl: localDropUrl.trim(),
+        assignBotId: assignLocalToActive && activeBot ? activeBot.id : null,
+      });
+      const res = await botverseApi.importLocalModel(payload);
+      await onRefreshAll();
+      const targetBot = res.assigned_bot_id ? (res.bots ?? bots).find((b) => b.id === res.assigned_bot_id) : null;
+      setFeedback({
+        kind: 'ok',
+        text: `${res.runtime_message}${targetBot ? ` Assigned to ${targetBot.name} for chat.` : ''}`,
+      });
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Could not register local model.' });
+    } finally {
+      setImportingLocal(false);
+    }
+  };
+
+  const handleDropZoneDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setLocalDragActive(false);
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    const modelFile = files.find((f) => isLocalModelFileName(f.name)) ?? files[0];
+    if (modelFile) void handleImportLocalFile(modelFile);
+  };
+
+  const handleScanLocalRuntimes = async () => {
+    setScanningLocal(true);
+    setFeedback(null);
+    try {
+      const res = await botverseApi.discoverLocalModels();
+      setDiscoveredLocal({
+        models: res.models,
+        ollamaOnline: res.ollamaOnline,
+        llamaServerOnline: res.llamaServerOnline,
+        llamaCliAvailable: res.llamaCliAvailable,
+      });
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Could not scan local runtimes.' });
+    } finally {
+      setScanningLocal(false);
+    }
+  };
+
   const resetBotForm = () => {
     setEditingBotId(null);
     setBotName('');
     setBotDesc('');
     setBotPrompt('');
+    setBotPersonality('neutral');
     setBotProviderId('');
     setBotTools(['files', 'memory', 'python_eval']);
     setBotHue(215);
@@ -226,6 +410,7 @@ export function SettingsModal({
     setBotName(bot.name);
     setBotDesc(bot.description);
     setBotPrompt(bot.system_prompt);
+    setBotPersonality(normalizePersonality(bot.personality));
     setBotProviderId(bot.provider_id ? String(bot.provider_id) : '');
     setBotTools(bot.tools);
     setBotHue(bot.accent_hue);
@@ -247,6 +432,7 @@ export function SettingsModal({
         name: botName.trim(),
         description: botDesc.trim(),
         system_prompt: botPrompt.trim(),
+        personality: botPersonality,
         provider_id: botProviderId ? Number(botProviderId) : null,
         tools: botTools,
         accent_hue: botHue,
@@ -254,27 +440,36 @@ export function SettingsModal({
       if (editingBotId) {
         await botverseApi.updateBot(editingBotId, payload);
         await onRefreshAll();
+        playSoundEffect('success');
         setFeedback({ kind: 'ok', text: `Updated agent "${payload.name}".` });
       } else {
         const created = await botverseApi.createBot(payload);
         await onRefreshAll();
+        playSoundEffect('created');
         onBotCreated(created);
         setFeedback({ kind: 'ok', text: `Created specialist agent "${created.name}".` });
       }
       resetBotForm();
     } catch (err) {
+      playSoundEffect('error');
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Could not save agent.' });
     }
   };
 
   const handleDeleteBot = async (bot: Bot) => {
+    if (onRequestDeleteBot) {
+      onRequestDeleteBot(bot);
+      return;
+    }
     setFeedback(null);
     try {
       await botverseApi.deleteBot(bot.id);
       if (editingBotId === bot.id) resetBotForm();
       await onRefreshAll();
+      playSoundEffect('delete');
       setFeedback({ kind: 'ok', text: `Removed agent "${bot.name}".` });
     } catch (err) {
+      playSoundEffect('error');
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Delete failed.' });
     }
   };
@@ -300,8 +495,10 @@ export function SettingsModal({
       setJobTitle('');
       setJobPrompt('');
       await onRefreshAll();
+      playSoundEffect('success');
       setFeedback({ kind: 'ok', text: 'Scheduled routine saved.' });
     } catch (err) {
+      playSoundEffect('error');
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Failed to create routine.' });
     }
   };
@@ -312,8 +509,10 @@ export function SettingsModal({
     try {
       await botverseApi.runJobNow(id);
       await onRefreshAll();
+      playSoundEffect('receive');
       setFeedback({ kind: 'ok', text: 'Routine executed.' });
     } catch (err) {
+      playSoundEffect('error');
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Routine execution failed.' });
     } finally {
       setRunningJobId(null);
@@ -332,8 +531,10 @@ export function SettingsModal({
       setSkillFilename('');
       setSkillContent('');
       await onRefreshAll();
+      playSoundEffect('success');
       setFeedback({ kind: 'ok', text: 'Markdown skill saved to workspace skills directory.' });
     } catch (err) {
+      playSoundEffect('error');
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Failed to save skill.' });
     }
   };
@@ -346,12 +547,15 @@ export function SettingsModal({
       return;
     }
     try {
-      await botverseApi.addMemory(newFact, newCategory, activeProjectId);
+      const chosenProjectId = newMemProjectId === 'global' ? null : Number(newMemProjectId);
+      await botverseApi.addMemory(newFact, newCategory, chosenProjectId);
       setNewFact('');
-      await loadMemories(memQuery);
+      await loadMemories(memQuery, memFolderFilter);
       await onRefreshAll();
+      playSoundEffect('success');
       setFeedback({ kind: 'ok', text: 'Fact indexed in SQLite FTS5 memory.' });
     } catch (err) {
+      playSoundEffect('error');
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Failed to save memory.' });
     }
   };
@@ -370,8 +574,10 @@ export function SettingsModal({
       setPluginDesc('');
       setPluginUrl('');
       await onRefreshAll();
+      playSoundEffect('success');
       setFeedback({ kind: 'ok', text: 'Webhook plugin registered.' });
     } catch (err) {
+      playSoundEffect('error');
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Failed to register plugin.' });
     }
   };
@@ -462,10 +668,155 @@ export function SettingsModal({
                   </p>
                 </div>
 
+                {/* Local Models Drag & Drop */}
+                <div className="space-y-3 rounded-xl border border-[#dedad0] bg-white p-4 dark:border-[#252831] dark:bg-[#17181d]">
+                  <div>
+                    <h4 className="font-display text-xs font-semibold">Local Models (Drag &amp; Drop)</h4>
+                    <p className="mt-0.5 text-[11.5px] text-[#626570] dark:text-[#8f94a1]">
+                      Drop .gguf, .ggml, .bin, .safetensors, .onnx, or Ollama Modelfile files here — or straight onto the
+                      chat canvas — to register with iGPU-tuned offload and chat immediately.
+                    </p>
+                  </div>
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setLocalDragActive(true);
+                    }}
+                    onDragLeave={() => setLocalDragActive(false)}
+                    onDrop={handleDropZoneDrop}
+                    className={`rounded-xl border-2 border-dashed p-4 text-center transition-colors ${
+                      localDragActive
+                        ? 'border-[#325dc8] bg-[#325dc8]/10 dark:border-[#5b8af5] dark:bg-[#5b8af5]/10'
+                        : 'border-[#d6d2c7] bg-[#f7f6f2] dark:border-[#2a2d37] dark:bg-[#121316]'
+                    }`}
+                  >
+                    <Upload className="mx-auto h-5 w-5 text-[#626570] dark:text-[#8f94a1]" />
+                    <p className="mt-1.5 text-xs font-semibold">
+                      {importingLocal ? 'Registering local model...' : 'Drop local model weights or Modelfile here'}
+                    </p>
+                    <p className="mt-0.5 font-mono text-[11px] text-[#6a6e7a] dark:text-[#848996]">
+                      .gguf · .ggml · .bin · .safetensors · .onnx · Modelfile
+                    </p>
+                    <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                      <input
+                        type="url"
+                        value={localDropUrl}
+                        onChange={(e) => setLocalDropUrl(e.target.value)}
+                        placeholder="http://127.0.0.1:11434/v1"
+                        aria-label="Local runtime endpoint URL"
+                        className="h-8 w-52 rounded-lg border border-[#d6d2c7] bg-white px-2.5 font-mono text-[11.5px] focus:border-[#325dc8] focus:outline-none dark:border-[#2a2d37] dark:bg-[#17181d]"
+                      />
+                      <input
+                        ref={localModelFileRef}
+                        type="file"
+                        accept=".gguf,.ggml,.bin,.safetensors,.onnx,.modelfile,Modelfile"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = '';
+                          if (f) void handleImportLocalFile(f);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        disabled={importingLocal}
+                        onClick={() => localModelFileRef.current?.click()}
+                        className="rounded-lg bg-[#325dc8] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#284ead] disabled:opacity-50 dark:bg-[#4f80e8]"
+                      >
+                        Browse Model File
+                      </button>
+                      <button
+                        type="button"
+                        disabled={scanningLocal}
+                        onClick={() => void handleScanLocalRuntimes()}
+                        className="rounded-lg border border-[#d6d2c7] px-3 py-1.5 text-xs font-medium text-[#1c1d21] hover:bg-[#efede7] disabled:opacity-50 dark:border-[#2a2d37] dark:text-[#e4e5e9] dark:hover:bg-[#232630]"
+                      >
+                        {scanningLocal ? 'Scanning...' : 'Scan Local Runtime'}
+                      </button>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[#525560] dark:text-[#969aa6]">
+                        <input
+                          type="checkbox"
+                          checked={assignLocalToActive}
+                          onChange={(e) => setAssignLocalToActive(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-[#325dc8]"
+                        />
+                        <span>{activeBot ? `Use in chat (${activeBot.name})` : 'Assign to active bot'}</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {discoveredLocal && (
+                    <div className="space-y-2 border-t border-[#ece9e1] pt-2.5 dark:border-[#22242c]">
+                      <p className="font-mono text-[11px] text-[#6a6e7a] dark:text-[#848996]">
+                        Ollama: {discoveredLocal.ollamaOnline ? 'Online' : 'Offline'} · llama-server:{' '}
+                        {discoveredLocal.llamaServerOnline ? 'Online' : 'Offline'} · llama-cli:{' '}
+                        {discoveredLocal.llamaCliAvailable ? 'Ready' : 'Not on PATH'}
+                      </p>
+                      {discoveredLocal.models.length === 0 ? (
+                        <p className="text-xs text-[#6a6e7a] dark:text-[#848996]">
+                          No local models detected yet. Start Ollama or llama-server, or drop a .gguf file above.
+                        </p>
+                      ) : (
+                        discoveredLocal.models.map((dm) => (
+                          <div
+                            key={`${dm.runtime}-${dm.model_id}`}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#ece9e1] bg-[#f7f6f2] px-3 py-2 dark:border-[#242731] dark:bg-[#121316]"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-semibold">{dm.label || dm.model_id}</p>
+                              <p className="truncate font-mono text-[11px] text-[#6a6e7a] dark:text-[#848996]">
+                                {[
+                                  dm.runtime,
+                                  dm.model_id,
+                                  dm.parameter_size,
+                                  dm.quantization,
+                                  dm.size_bytes ? formatByteSize(dm.size_bytes) : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const res = await botverseApi.importLocalModel({
+                                    filename: `${dm.model_id}.gguf`,
+                                    model_id: dm.model_id,
+                                    label: dm.label || dm.model_id,
+                                    base_url: dm.base_url || localDropUrl.trim(),
+                                    source_path: dm.source_path || '',
+                                    file_size: dm.size_bytes || 0,
+                                    assign_bot_id: activeBot?.id ?? null,
+                                  });
+                                  await onRefreshAll();
+                                  setFeedback({
+                                    kind: 'ok',
+                                    text: `Connected ${res.model_id}${activeBot ? ` to ${activeBot.name}` : ''}.`,
+                                  });
+                                } catch (err) {
+                                  setFeedback({
+                                    kind: 'err',
+                                    text: err instanceof Error ? err.message : 'Could not connect local model.',
+                                  });
+                                }
+                              }}
+                              className="rounded-md border border-[#d6d2c7] px-2.5 py-1 text-xs font-medium hover:bg-[#efede7] dark:border-[#2a2d37] dark:hover:bg-[#232630]"
+                            >
+                              {activeBot ? `Use with ${activeBot.name}` : 'Add Route'}
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 <div className="space-y-2.5">
                   {providers.map((p) => {
                     const testRes = testResults[p.id];
                     const coolingDown = p.cooldown_until > Date.now();
+                    const isPinnedToActive = Boolean(activeBot && activeBot.provider_id === p.id);
                     return (
                       <div
                         key={p.id}
@@ -480,7 +831,7 @@ export function SettingsModal({
                               </span>
                             </div>
                             <p className="mt-0.5 text-xs text-[#6a6e7a] dark:text-[#848996]">
-                              <span>{p.is_free ? 'Free Tier' : 'Paid Tier'}</span>
+                              <span>{p.provider_type === 'local' ? 'Local Model' : p.is_free ? 'Free Tier' : 'Paid Tier'}</span>
                               <span aria-hidden="true"> · </span>
                               <span className="font-mono tabular-nums">
                                 {p.used_today}/{p.daily_cap} today
@@ -497,6 +848,20 @@ export function SettingsModal({
                           </div>
 
                           <div className="flex items-center gap-1.5">
+                            {activeBot && p.enabled && (
+                              <button
+                                type="button"
+                                disabled={isPinnedToActive}
+                                onClick={() => void handleAssignBotProvider(activeBot.id, p.id)}
+                                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                                  isPinnedToActive
+                                    ? 'border border-[#325dc8]/40 text-[#325dc8] dark:border-[#5b8af5]/40 dark:text-[#6b9bff]'
+                                    : 'bg-[#325dc8] text-white hover:bg-[#284ead] dark:bg-[#4f80e8]'
+                                }`}
+                              >
+                                {isPinnedToActive ? `Active (${activeBot.name})` : 'Use in Chat'}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => void handleTestProvider(p.id)}
@@ -734,7 +1099,7 @@ export function SettingsModal({
                     </div>
                     <div>
                       <label htmlFor="bot-provider" className="block text-xs font-medium text-[#525560] dark:text-[#969aa6]">
-                        Preferred Connection
+                        API / Model Assignment (Per-Bot Override)
                       </label>
                       <select
                         id="bot-provider"
@@ -742,28 +1107,64 @@ export function SettingsModal({
                         onChange={(e) => setBotProviderId(e.target.value)}
                         className="mt-1 h-9 w-full rounded-lg border border-[#d6d2c7] bg-[#f7f6f2] px-3 text-xs focus:border-[#325dc8] focus:outline-none dark:border-[#2a2d37] dark:bg-[#121316]"
                       >
-                        <option value="">Auto-route (Free-tier priority)</option>
-                        {providers.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.label} — {p.model_id}
-                          </option>
-                        ))}
+                        <option value="">Auto-route (Highest-priority eligible)</option>
+                        {localProviders.length > 0 && (
+                          <optgroup label="Local Models">
+                            {localProviders.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.label} — {p.model_id}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {cloudProviders.length > 0 && (
+                          <optgroup label="Cloud APIs">
+                            {cloudProviders.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.label} — {p.model_id}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
                       </select>
                     </div>
                   </div>
 
-                  <div>
-                    <label htmlFor="bot-desc" className="block text-xs font-medium text-[#525560] dark:text-[#969aa6]">
-                      Short Role Summary
-                    </label>
-                    <input
-                      id="bot-desc"
-                      type="text"
-                      value={botDesc}
-                      onChange={(e) => setBotDesc(e.target.value)}
-                      placeholder="e.g. Systems architecture and SQLite schema review"
-                      className="mt-1 h-9 w-full rounded-lg border border-[#d6d2c7] bg-[#f7f6f2] px-3 text-xs focus:border-[#325dc8] focus:outline-none dark:border-[#2a2d37] dark:bg-[#121316]"
-                    />
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="bot-desc" className="block text-xs font-medium text-[#525560] dark:text-[#969aa6]">
+                        Short Role Summary
+                      </label>
+                      <input
+                        id="bot-desc"
+                        type="text"
+                        value={botDesc}
+                        onChange={(e) => setBotDesc(e.target.value)}
+                        placeholder="e.g. Systems architecture and SQLite schema review"
+                        className="mt-1 h-9 w-full rounded-lg border border-[#d6d2c7] bg-[#f7f6f2] px-3 text-xs focus:border-[#325dc8] focus:outline-none dark:border-[#2a2d37] dark:bg-[#121316]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="bot-personality" className="block text-xs font-medium text-[#525560] dark:text-[#969aa6]">
+                        Personality
+                      </label>
+                      <select
+                        id="bot-personality"
+                        value={botPersonality}
+                        onChange={(e) => setBotPersonality(normalizePersonality(e.target.value))}
+                        aria-label="Agent personality tone"
+                        className="mt-1 h-9 w-full rounded-lg border border-[#d6d2c7] bg-[#f7f6f2] px-3 text-xs focus:border-[#325dc8] focus:outline-none dark:border-[#2a2d37] dark:bg-[#121316]"
+                      >
+                        {AGENT_PERSONALITIES.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="mt-1 text-[11px] text-[#6a6e7a] dark:text-[#848996]">
+                        {AGENT_PERSONALITIES.find((p) => p.id === botPersonality)?.description}
+                      </p>
+                    </div>
                   </div>
 
                   <div>
@@ -841,7 +1242,36 @@ export function SettingsModal({
                             </p>
                           </div>
                         </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          <select
+                            aria-label={`API or local model for ${bot.name}`}
+                            title="Pin this specialist bot to a specific API or local model"
+                            value={bot.provider_id ?? ''}
+                            onChange={(e) =>
+                              void handleAssignBotProvider(bot.id, e.target.value ? Number(e.target.value) : null)
+                            }
+                            className="max-w-[190px] truncate rounded border border-[#d6d2c7] bg-[#f7f6f2] px-2 py-1 font-mono text-[11px] focus:border-[#325dc8] focus:outline-none dark:border-[#2a2d37] dark:bg-[#121316]"
+                          >
+                            <option value="">Auto-Route</option>
+                            {localProviders.length > 0 && (
+                              <optgroup label="Local Models">
+                                {localProviders.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.label} ({p.model_id})
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            {cloudProviders.length > 0 && (
+                              <optgroup label="Cloud APIs">
+                                {cloudProviders.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.label} ({p.model_id})
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                          </select>
                           <button
                             type="button"
                             onClick={() => startEditBot(bot)}
@@ -1085,6 +1515,7 @@ export function SettingsModal({
                               onClick={async () => {
                                 await botverseApi.deleteSkill(sk.filename);
                                 await onRefreshAll();
+                                playSoundEffect('delete');
                               }}
                               aria-label={`Delete skill ${sk.filename}`}
                               className="rounded p-1 text-[#777b87] hover:text-[#dc2626]"
@@ -1100,12 +1531,48 @@ export function SettingsModal({
                     ))
                   )}
                 </div>
+
+                <AgentEfficiencyCharts projects={projects} activeProjectId={activeProjectId} />
               </div>
             )}
 
             {/* MEMORY (SQLITE FTS5) PANE */}
             {tab === 'memory' && (
               <div className="space-y-5">
+                <MemoryDistributionChart
+                  distribution={memDistribution}
+                  selectedFolderKey={memFolderFilter}
+                  onSelectFolder={(folderKey) => {
+                    const nextFilter = memFolderFilter === folderKey ? '' : folderKey;
+                    setMemFolderFilter(nextFilter);
+                    void loadMemories(memQuery, nextFilter);
+                  }}
+                />
+
+                <AgentEfficiencyCharts projects={projects} activeProjectId={activeProjectId} />
+
+                {memFolderFilter && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-[#dedad0] bg-[#efede7] px-3 py-2 text-xs dark:border-[#252831] dark:bg-[#191b22]">
+                    <span className="font-mono text-[#525560] dark:text-[#969aa6]">
+                      Filtered to folder:{' '}
+                      <strong className="text-[#1c1d21] dark:text-[#e4e5e9]">
+                        {memDistribution?.buckets.find((b) => bucketFilterKey(b) === memFolderFilter)?.folder_name ??
+                          memFolderFilter}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMemFolderFilter('');
+                        void loadMemories(memQuery, '');
+                      }}
+                      className="text-xs font-medium text-[#325dc8] hover:underline dark:text-[#6b9bff]"
+                    >
+                      Show All Folders
+                    </button>
+                  </div>
+                )}
+
                 <form
                   onSubmit={handleAddMemory}
                   className="space-y-3 rounded-xl border border-[#dedad0] bg-white p-4 dark:border-[#252831] dark:bg-[#17181d]"
@@ -1115,7 +1582,7 @@ export function SettingsModal({
                     Facts stored here are indexed via SQLite FTS5 triggers and retrieved automatically into agent context
                     using BM25 relevance ranking.
                   </p>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
                     <input
                       type="text"
                       value={newCategory}
@@ -1124,6 +1591,19 @@ export function SettingsModal({
                       aria-label="Memory category"
                       className="h-9 rounded-lg border border-[#d6d2c7] bg-[#f7f6f2] px-3 text-xs focus:border-[#325dc8] focus:outline-none dark:border-[#2a2d37] dark:bg-[#121316]"
                     />
+                    <select
+                      aria-label="Target project folder"
+                      value={newMemProjectId}
+                      onChange={(e) => setNewMemProjectId(e.target.value)}
+                      className="h-9 rounded-lg border border-[#d6d2c7] bg-[#f7f6f2] px-2.5 text-xs focus:border-[#325dc8] focus:outline-none dark:border-[#2a2d37] dark:bg-[#121316]"
+                    >
+                      <option value="global">(global) — Unassigned</option>
+                      {projects.map((p) => (
+                        <option key={p.id} value={String(p.id)}>
+                          {p.folder_name} ({p.name})
+                        </option>
+                      ))}
+                    </select>
                     <input
                       type="text"
                       required
@@ -1150,7 +1630,7 @@ export function SettingsModal({
                     value={memQuery}
                     onChange={(e) => {
                       setMemQuery(e.target.value);
-                      void loadMemories(e.target.value);
+                      void loadMemories(e.target.value, memFolderFilter);
                     }}
                     placeholder="Search indexed memories with FTS5..."
                     aria-label="Search memories"
@@ -1160,7 +1640,9 @@ export function SettingsModal({
 
                 <div className="space-y-2">
                   {memories.length === 0 ? (
-                    <p className="text-xs text-[#6a6e7a] dark:text-[#848996]">No memories match this query yet.</p>
+                    <p className="text-xs text-[#6a6e7a] dark:text-[#848996]">
+                      No memories match this query or folder filter yet.
+                    </p>
                   ) : (
                     memories.map((m) => (
                       <div
@@ -1169,7 +1651,7 @@ export function SettingsModal({
                       >
                         <div className="min-w-0">
                           <span className="font-mono text-[11px] text-[#6a6e7a] dark:text-[#848996]">
-                            {m.category}
+                            {m.category} · {m.folder_name || '(global)'} · #{m.id}
                           </span>
                           <p className="mt-0.5 text-xs leading-relaxed text-[#1c1d21] dark:text-[#e4e5e9]">{m.fact}</p>
                         </div>
@@ -1177,8 +1659,9 @@ export function SettingsModal({
                           type="button"
                           onClick={async () => {
                             await botverseApi.deleteMemory(m.id);
-                            await loadMemories(memQuery);
+                            await loadMemories(memQuery, memFolderFilter);
                             await onRefreshAll();
+                            playSoundEffect('delete');
                           }}
                           aria-label={`Delete memory ${m.id}`}
                           className="shrink-0 rounded p-1 text-[#777b87] hover:text-[#dc2626]"
@@ -1189,6 +1672,82 @@ export function SettingsModal({
                     ))
                   )}
                 </div>
+
+                {/* Saved Search History & Delete Old Controls */}
+                <div className="space-y-3 rounded-xl border border-[#dedad0] bg-white p-4 dark:border-[#252831] dark:bg-[#17181d]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-display text-sm font-semibold">Search History</h3>
+                      <p className="mt-0.5 text-xs text-[#626570] dark:text-[#8f94a1]">
+                        Click any past search to re-run it, or delete old search history entries by age.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        aria-label="Search history age to delete"
+                        value={searchPruneAge}
+                        onChange={(e) => setSearchPruneAge(e.target.value as '1' | '7' | '30' | 'all')}
+                        className="h-8 rounded-lg border border-[#d6d2c7] bg-[#f7f6f2] px-2 text-xs text-[#1c1d21] focus:border-[#325dc8] focus:outline-none dark:border-[#2a2d37] dark:bg-[#121316] dark:text-[#e4e5e9]"
+                      >
+                        <option value="1">Older than 24h</option>
+                        <option value="7">Older than 7 days</option>
+                        <option value="30">Older than 30 days</option>
+                        <option value="all">All search history</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={pruningSearchHistory}
+                        onClick={() => void handlePruneSearchHistory()}
+                        className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-[#dc2626]/35 px-2.5 text-xs font-medium text-[#dc2626] transition-colors hover:bg-[#fee2e2] disabled:opacity-50 dark:border-[#f87171]/35 dark:text-[#f87171] dark:hover:bg-[#3b1c1f]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>{pruningSearchHistory ? 'Deleting...' : 'Delete Old'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {searchHistory.length === 0 ? (
+                    <p className="text-xs text-[#6a6e7a] dark:text-[#848996]">
+                      No saved search history yet. Searches across memory, agents, and libraries appear here.
+                    </p>
+                  ) : (
+                    <ul className="max-h-44 space-y-1 overflow-y-auto">
+                      {searchHistory.map((item) => (
+                        <li
+                          key={item.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-[#ece9e1] bg-[#f7f6f2] px-2.5 py-1.5 dark:border-[#242731] dark:bg-[#121316]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMemQuery(item.query);
+                              void loadMemories(item.query, memFolderFilter);
+                            }}
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          >
+                            <span className="shrink-0 font-mono text-[10.5px] uppercase text-[#6a6e7a] dark:text-[#848996]">
+                              {item.scope}
+                            </span>
+                            <span className="truncate text-xs font-medium text-[#1c1d21] hover:underline dark:text-[#e4e5e9]">
+                              {item.query}
+                            </span>
+                            <span className="ml-auto shrink-0 font-mono text-[10.5px] tabular-nums text-[#777b87] dark:text-[#848996]">
+                              {item.created_at ? item.created_at.slice(0, 10) : ''}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteSearchHistoryEntry(item.id)}
+                            aria-label={`Delete search history "${item.query}"`}
+                            className="shrink-0 rounded p-1 text-[#777b87] hover:bg-[#fee2e2] hover:text-[#dc2626] dark:hover:bg-[#3b1c1f] dark:hover:text-[#f87171]"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1197,7 +1756,149 @@ export function SettingsModal({
               <div className="space-y-6">
                 <div className="space-y-3 rounded-xl border border-[#dedad0] bg-white p-4 dark:border-[#252831] dark:bg-[#17181d]">
                   <h3 className="font-display text-sm font-semibold">General Preferences</h3>
-                  <div>
+
+                  {/* Appearance Theme (Dark / Light) */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                    <div>
+                      <p className="text-xs font-medium text-[#1c1d21] dark:text-[#e4e5e9]">Appearance</p>
+                      <p className="mt-0.5 text-[11px] text-[#626570] dark:text-[#8f94a1]">
+                        Switch between Dark Mode and Light Mode across the workspace.
+                      </p>
+                    </div>
+                    <div className="inline-flex rounded-lg border border-[#d6d2c7] bg-[#f7f6f2] p-0.5 dark:border-[#2a2d37] dark:bg-[#121316]">
+                      {(['dark', 'light'] as const).map((mode) => {
+                        const active = settings.theme === mode;
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={async () => {
+                              await onUpdateSettings({ theme: mode });
+                              setFeedback({ kind: 'ok', text: `Switched to ${mode === 'dark' ? 'Dark' : 'Light'} Mode.` });
+                            }}
+                            className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize transition-colors ${
+                              active
+                                ? 'bg-[#325dc8] text-white dark:bg-[#4f80e8]'
+                                : 'text-[#525560] hover:text-[#1c1d21] dark:text-[#969aa6] dark:hover:text-[#e4e5e9]'
+                            }`}
+                          >
+                            {mode}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Workspace Background */}
+                  <div className="border-t border-[#ece9e1] pt-3 dark:border-[#22242c]">
+                    <p className="text-xs font-medium text-[#1c1d21] dark:text-[#e4e5e9]">Workspace Background</p>
+                    <p className="mt-0.5 text-[11px] text-[#626570] dark:text-[#8f94a1]">
+                      Choose a canvas backdrop preset or pick your own custom background color.
+                    </p>
+                    <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                      {(
+                        [
+                          { id: 'default', label: 'Default', swatch: 'linear-gradient(135deg, #121316 50%, #f7f6f2 50%)' },
+                          { id: 'midnight', label: 'Midnight', swatch: 'linear-gradient(135deg, #0c1322, #1e3a6d)' },
+                          { id: 'emerald', label: 'Forest', swatch: 'linear-gradient(135deg, #0c1613, #1e4d3a)' },
+                          { id: 'warm', label: 'Warm Paper', swatch: 'linear-gradient(135deg, #171311, #78563a)' },
+                          { id: 'grid', label: 'Dot Grid', swatch: 'radial-gradient(#7b86a2 1.2px, #16181f 1.2px)' },
+                          { id: 'custom', label: 'Custom Color', swatch: bgColorDraft },
+                        ] as { id: WorkspaceBackground; label: string; swatch: string }[]
+                      ).map((opt) => {
+                        const active = (settings.workspace_bg || 'default') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={async () => {
+                              await onUpdateSettings({ workspace_bg: opt.id });
+                              setFeedback({ kind: 'ok', text: `Workspace background set to ${opt.label}.` });
+                            }}
+                            className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors ${
+                              active
+                                ? 'border-[#325dc8] bg-[#325dc8]/10 font-semibold text-[#1c1d21] dark:border-[#5b8af5] dark:bg-[#5b8af5]/15 dark:text-[#e4e5e9]'
+                                : 'border-[#d6d2c7] bg-[#f7f6f2] text-[#434650] hover:border-[#b7b2a6] dark:border-[#2a2d37] dark:bg-[#121316] dark:text-[#cdd0d9] dark:hover:border-[#3c404e]'
+                            }`}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="h-4 w-4 shrink-0 rounded border border-black/20 dark:border-white/20"
+                              style={{
+                                background: opt.swatch,
+                                backgroundSize: opt.id === 'grid' ? '5px 5px' : undefined,
+                              }}
+                            />
+                            <span className="truncate">{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {(settings.workspace_bg || 'default') === 'custom' && (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2.5">
+                        <label htmlFor="input-custom-bg-color-react" className="text-[11px] text-[#626570] dark:text-[#8f94a1]">
+                          Custom color:
+                        </label>
+                        <input
+                          id="input-custom-bg-color-react"
+                          type="color"
+                          value={/^#[0-9a-fA-F]{6}$/.test(bgColorDraft) ? bgColorDraft : '#121316'}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setBgColorDraft(val);
+                            void onUpdateSettings({ workspace_bg: 'custom', workspace_bg_color: val });
+                          }}
+                          className="h-7 w-10 cursor-pointer rounded border border-[#d6d2c7] bg-transparent p-0 dark:border-[#2a2d37]"
+                        />
+                        <span className="font-mono text-[11px] text-[#626570] dark:text-[#8f94a1]">
+                          {bgColorDraft.toLowerCase()}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Workspace Font */}
+                  <div className="border-t border-[#ece9e1] pt-3 dark:border-[#22242c]">
+                    <p className="text-xs font-medium text-[#1c1d21] dark:text-[#e4e5e9]">Workspace Font</p>
+                    <p className="mt-0.5 text-[11px] text-[#626570] dark:text-[#8f94a1]">
+                      Select the primary typeface used across chats, sidebar, and editors.
+                    </p>
+                    <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                      {(
+                        [
+                          { id: 'default', label: 'Botverse Default', sample: 'DM Sans · Jakarta', css: '"DM Sans", system-ui, sans-serif' },
+                          { id: 'inter', label: 'Inter', sample: 'Clean UI Sans', css: '"Inter", system-ui, sans-serif' },
+                          { id: 'space', label: 'Space Grotesk', sample: 'Modern Technical', css: '"Space Grotesk", system-ui, sans-serif' },
+                          { id: 'serif', label: 'Editorial Serif', sample: 'Newsreader Serif', css: '"Newsreader", Georgia, serif' },
+                          { id: 'mono', label: 'JetBrains Mono', sample: 'Code Monospace', css: '"JetBrains Mono", monospace' },
+                          { id: 'system', label: 'System UI', sample: 'Native OS Font', css: 'system-ui, -apple-system, sans-serif' },
+                        ] as { id: FontFamilyPreset; label: string; sample: string; css: string }[]
+                      ).map((opt) => {
+                        const active = (settings.font_family || 'default') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            style={{ fontFamily: opt.css }}
+                            onClick={async () => {
+                              await onUpdateSettings({ font_family: opt.id });
+                              setFeedback({ kind: 'ok', text: `Workspace font set to ${opt.label}.` });
+                            }}
+                            className={`flex flex-col rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                              active
+                                ? 'border-[#325dc8] bg-[#325dc8]/10 text-[#1c1d21] dark:border-[#5b8af5] dark:bg-[#5b8af5]/15 dark:text-[#e4e5e9]'
+                                : 'border-[#d6d2c7] bg-[#f7f6f2] text-[#434650] hover:border-[#b7b2a6] dark:border-[#2a2d37] dark:bg-[#121316] dark:text-[#cdd0d9] dark:hover:border-[#3c404e]'
+                            }`}
+                          >
+                            <span className="text-xs font-semibold">{opt.label}</span>
+                            <span className="text-[10.5px] opacity-75">{opt.sample}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-[#ece9e1] pt-3 dark:border-[#22242c]">
                     <label htmlFor="user-email" className="block text-xs text-[#626570] dark:text-[#8f94a1]">
                       Forever Email Recipient (used by header quick-compose mailto link)
                     </label>
@@ -1273,6 +1974,118 @@ export function SettingsModal({
                       <span>8,192</span>
                       <span>12,288</span>
                       <span>16,384</span>
+                    </div>
+                  </div>
+                  <div className="border-t border-[#ece9e1] pt-3 dark:border-[#22242c]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-medium text-[#1c1d21] dark:text-[#e4e5e9]">
+                          Graphics &amp; iGPU Acceleration
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-[#626570] dark:text-[#8f94a1]">
+                          Uses your integrated GPU for hardware compositing and local AI layer offload.
+                        </p>
+                      </div>
+                      <div className="inline-flex rounded-lg border border-[#d6d2c7] bg-[#f7f6f2] p-0.5 dark:border-[#2a2d37] dark:bg-[#121316]">
+                        {(['auto', 'hardware', 'software'] as GpuMode[]).map((mode) => {
+                          const active = (settings.gpu_mode ?? 'auto') === mode;
+                          return (
+                            <button
+                              key={mode}
+                              type="button"
+                              onClick={async () => {
+                                await onUpdateSettings({ gpu_mode: mode });
+                                setFeedback({
+                                  kind: 'ok',
+                                  text: `Graphics acceleration mode set to ${mode}.`,
+                                });
+                              }}
+                              className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize transition-colors ${
+                                active
+                                  ? 'bg-[#325dc8] text-white dark:bg-[#4f80e8]'
+                                  : 'text-[#525560] hover:text-[#1c1d21] dark:text-[#969aa6] dark:hover:text-[#e4e5e9]'
+                              }`}
+                            >
+                              {mode}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    {gpuProfile && (
+                      <p className="mt-1.5 font-mono text-[11px] text-[#6a6e7a] dark:text-[#848996]">
+                        {gpuProfile.selected_name} · {gpuProfile.accel_mode} ·{' '}
+                        {gpuProfile.supports_compute ? 'Local AI Offload Ready' : 'CPU Local Inference'}
+                      </p>
+                    )}
+                  </div>
+                  <div className="border-t border-[#ece9e1] pt-3 dark:border-[#22242c]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="flex items-center gap-1.5 text-xs font-medium text-[#1c1d21] dark:text-[#e4e5e9]">
+                          <Volume2 className="h-3.5 w-3.5 opacity-75" />
+                          <span>Workspace Sound Effects</span>
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-[#626570] dark:text-[#8f94a1]">
+                          Tactile synthesized audio for slidebar open/close, typing, button hover, replies, and workspace actions.
+                        </p>
+                      </div>
+                      <div className="inline-flex rounded-lg border border-[#d6d2c7] bg-[#f7f6f2] p-0.5 dark:border-[#2a2d37] dark:bg-[#121316]">
+                        {([true, false] as const).map((flag) => {
+                          const active = (settings.sound_effects !== false) === flag;
+                          return (
+                            <button
+                              key={flag ? 'on' : 'off'}
+                              type="button"
+                              onClick={async () => {
+                                await onUpdateSettings({ sound_effects: flag });
+                                if (flag) {
+                                  playSoundEffect('click', { enabled: true, volume: soundVolumeDraft });
+                                }
+                                setFeedback({
+                                  kind: 'ok',
+                                  text: flag ? 'Sound effects enabled.' : 'Sound effects muted.',
+                                });
+                              }}
+                              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                                active
+                                  ? 'bg-[#325dc8] text-white dark:bg-[#4f80e8]'
+                                  : 'text-[#525560] hover:text-[#1c1d21] dark:text-[#969aa6] dark:hover:text-[#e4e5e9]'
+                              }`}
+                            >
+                              {flag ? 'On' : 'Off'}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-3">
+                      <label htmlFor="range-sound-volume-react" className="text-[11px] text-[#626570] dark:text-[#8f94a1]">
+                        Volume
+                      </label>
+                      <input
+                        id="range-sound-volume-react"
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        disabled={settings.sound_effects === false}
+                        value={soundVolumeDraft}
+                        onChange={(e) => setSoundVolumeDraft(Number(e.target.value))}
+                        onMouseUp={async () => {
+                          await onUpdateSettings({ sound_volume: soundVolumeDraft });
+                        }}
+                        onTouchEnd={async () => {
+                          await onUpdateSettings({ sound_volume: soundVolumeDraft });
+                        }}
+                        onKeyUp={async () => {
+                          await onUpdateSettings({ sound_volume: soundVolumeDraft });
+                        }}
+                        className="flex-1 accent-[#325dc8] disabled:opacity-45 dark:accent-[#4f80e8]"
+                      />
+                      <span className="w-10 text-right font-mono text-[11px] tabular-nums text-[#325dc8] dark:text-[#6b9bff]">
+                        {soundVolumeDraft}%
+                      </span>
                     </div>
                   </div>
                   <div className="border-t border-[#ece9e1] pt-3 text-xs text-[#626570] dark:border-[#22242c] dark:text-[#8f94a1]">

@@ -9,6 +9,13 @@ import {
   validatePublicUrl,
 } from './routing';
 import { resolveSandboxedPath } from '../../server/sandbox';
+import { assembleSystemInstruction } from '../../server/orchestrator';
+import {
+  AGENT_PERSONALITIES,
+  getHiddenPersonalityPrompt,
+  getPersonalityLabel,
+  normalizePersonality,
+} from './personalities';
 import type { Bot, ProviderProfile } from '../types/botverse';
 
 const sampleBots: Bot[] = [
@@ -162,3 +169,48 @@ test('evaluateSafeExpression computes math/stats safely and blocks dangerous key
   assert.throws(() => evaluateSafeExpression('__import__("os").system("ls")'), /Blocked unsafe identifier/);
   assert.throws(() => evaluateSafeExpression('10 / 0'), /Division by zero/);
 });
+
+test('personality helpers normalize IDs and map to hidden system prompts', () => {
+  assert.ok(AGENT_PERSONALITIES.some((p) => p.id === 'sarcastic'));
+  assert.ok(AGENT_PERSONALITIES.some((p) => p.id === 'stoic'));
+  assert.ok(AGENT_PERSONALITIES.some((p) => p.id === 'enthusiastic'));
+
+  assert.equal(normalizePersonality('  SARCASTIC  '), 'sarcastic');
+  assert.equal(normalizePersonality('unknown-tone'), 'neutral');
+  assert.equal(getHiddenPersonalityPrompt('neutral'), '');
+  assert.match(getHiddenPersonalityPrompt('sarcastic'), /Tone & Persona \(Internal/i);
+  assert.match(getHiddenPersonalityPrompt('stoic'), /stoic composure.*measured clarity/i);
+  assert.match(getHiddenPersonalityPrompt('enthusiastic'), /high-energy enthusiasm.*upbeat clarity/i);
+  assert.equal(getPersonalityLabel('direct'), 'Direct / Blunt');
+});
+
+test('assembleSystemInstruction injects hidden personality prompt without modifying visible system_prompt', () => {
+  const sarcasticBot: Bot = {
+    ...sampleBots[0],
+    personality: 'sarcastic',
+  };
+  const prompt = assembleSystemInstruction({
+    bot: sarcasticBot,
+    allBots: sampleBots,
+    workspaceDir: '/tmp/botverse_test_workspace',
+    verbosity: 'concise',
+    rollingSummary: '',
+    recalledMemories: [],
+    skillsMarkdown: [],
+  });
+  assert.match(prompt, /Specialist Instructions:\nDesign clean systems\./);
+  assert.match(prompt, /Tone & Persona \(Internal.*deadpan sarcastic wit/i);
+  assert.equal(sarcasticBot.system_prompt, 'Design clean systems.');
+
+  const neutralPrompt = assembleSystemInstruction({
+    bot: { ...sampleBots[0], personality: 'neutral' },
+    allBots: sampleBots,
+    workspaceDir: '/tmp/botverse_test_workspace',
+    verbosity: 'concise',
+    rollingSummary: '',
+    recalledMemories: [],
+    skillsMarkdown: [],
+  });
+  assert.doesNotMatch(neutralPrompt, /Tone & Persona \(Internal/);
+});
+

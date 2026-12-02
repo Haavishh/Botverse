@@ -7,6 +7,7 @@ import {
   stepSpringRadii,
   type SpringState,
 } from '../lib/avatarMath';
+import { playRobotAvatarSound } from '../lib/soundEffects';
 import type { AvatarState } from '../types/botverse';
 
 interface ProceduralAvatarProps {
@@ -36,10 +37,24 @@ export function ProceduralAvatar({
   const leftEyeRef = useRef<SVGEllipseElement | null>(null);
   const rightEyeRef = useRef<SVGEllipseElement | null>(null);
   const stateRef = useRef<AvatarState>(state);
+  const prevStateRef = useRef<AvatarState>(state);
   const pointerRef = useRef({ x: 0, y: 0, targetX: 0, targetY: 0 });
 
   stateRef.current = state;
-  const shouldAnimate = animate || state === 'working' || state === 'waiting';
+  const shouldAnimate = animate || state === 'working' || state === 'waiting' || trackPointer;
+
+  useEffect(() => {
+    if (prevStateRef.current !== state) {
+      prevStateRef.current = state;
+      if (state === 'working') {
+        playRobotAvatarSound('working', { seed, immediate: true });
+      } else if (state === 'waiting') {
+        playRobotAvatarSound('waiting', { seed, immediate: true });
+      } else {
+        playRobotAvatarSound('idle', { seed, immediate: true });
+      }
+    }
+  }, [state, seed]);
 
   useEffect(() => {
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -92,6 +107,7 @@ export function ProceduralAvatar({
     let lastDrawTs = performance.now();
     let elapsed = (seed % 31) * 0.2;
     let nextBlinkAt = 2.8 + (seed % 5) * 0.65;
+    let wasBlinking = false;
     const minFrameMs = 50; // ~20fps throttled loop keeps CPU <2% on low-power integrated graphics
 
     const tick = (now: number) => {
@@ -117,12 +133,25 @@ export function ProceduralAvatar({
       ptr.x += (desiredX - ptr.x) * Math.min(1, dt * 8);
       ptr.y += (desiredY - ptr.y) * Math.min(1, dt * 8);
 
+      if (activeState === 'working') {
+        playRobotAvatarSound('working', { seed, immediate: false });
+      } else if (activeState === 'waiting') {
+        playRobotAvatarSound('waiting', { seed, immediate: false });
+      }
+
       // Procedural blink cycle (~160ms)
       let blink = 0;
       const blinkDelta = elapsed - nextBlinkAt;
       if (blinkDelta >= 0 && blinkDelta < 0.16) {
         blink = Math.sin((blinkDelta / 0.16) * Math.PI);
+        if (!wasBlinking) {
+          wasBlinking = true;
+          if (activeState === 'idle' && trackPointer) {
+            playRobotAvatarSound('blink', { seed, immediate: false });
+          }
+        }
       } else if (blinkDelta >= 0.16) {
+        wasBlinking = false;
         nextBlinkAt = elapsed + 3.2 + ((seed * 17 + Math.floor(elapsed * 10)) % 35) * 0.1;
       }
 

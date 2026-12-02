@@ -3,10 +3,18 @@ import path from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 import {
   BACKUPS_ROOT,
+  countWorkspaceDiskEntries,
   DATA_ROOT,
   ensureDataDirectories,
   ensureProjectWorkspace,
+  moveProjectWorkspaceDir,
+  normalizeDroppedFolderPath,
+  permanentlyDeleteProjectDir,
+  readProjectManifest,
+  resolveDedicatedProjectFolder,
   sanitizeFolderName,
+  writeProjectManifest,
+  WORKSPACES_ROOT,
 } from './sandbox';
 import {
   clearProviderOverrideSecret,
@@ -22,18 +30,34 @@ import {
   setProviderOverrideSecret,
   setVaultCredential,
 } from './vault';
+import crypto from 'node:crypto';
+import { normalizePersonality } from '../src/lib/personalities';
 import type {
   ActiveTask,
   ActiveTaskInboxNote,
+  AgentConfigEfficiencyItem,
+  AgentMetricRecord,
+  AgentMetricsTrendPoint,
   AppSettings,
   Bot,
   BotToolId,
   ChatMessage,
   ChatThread,
+  CrossBotTurnHandoff,
+  MemoryDistributionSummary,
   MemoryItem,
+  MemoryProjectDistributionItem,
+  MessageTraceDetails,
+  OnboardingAnswers,
+  OnboardingSubmission,
   Project,
+  ProjectAgentMetricsSummary,
+  ProjectDeletionPreview,
   ProviderProfile,
   ScheduledJob,
+  SearchHistoryEntry,
+  TerminalBootSummary,
+  TerminalHistoryEntry,
   ToolExecutionRecord,
   VaultEntryStatus,
   WebhookPlugin,
@@ -42,6 +66,7 @@ import type {
 export const DB_PATH = path.join(DATA_ROOT, 'memory.db');
 
 let dbInstance: DatabaseSync | null = null;
+let currentBootState: { id: number; bootUid: string; bootDate: string; startedAt: string } | null = null;
 
 function todayUtc(): string {
   return new Date().toISOString().slice(0, 10);
@@ -90,6 +115,7 @@ export function getDb(): DatabaseSync {
       name TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
       system_prompt TEXT NOT NULL DEFAULT '',
+      personality TEXT NOT NULL DEFAULT 'neutral',
       provider_id INTEGER REFERENCES keys(id) ON DELETE SET NULL,
       tools_json TEXT NOT NULL DEFAULT '["files","memory","python_eval"]',
       accent_hue INTEGER NOT NULL DEFAULT 218,
@@ -120,6 +146,9 @@ export function getDb(): DatabaseSync {
       tools_used_json TEXT NOT NULL DEFAULT '[]',
       attachments_json TEXT NOT NULL DEFAULT '[]',
       model_trace TEXT NOT NULL DEFAULT '',
+      selected_tier TEXT NOT NULL DEFAULT '',
+      active_tools_json TEXT NOT NULL DEFAULT '[]',
+      routed_model TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -199,15 +228,122 @@ export function getDb(): DatabaseSync {
     );
 
     CREATE INDEX IF NOT EXISTS idx_active_tasks_chat_status ON active_tasks(chat_id, status);
+
+    CREATE TABLE IF NOT EXISTS app_boots (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      boot_uid TEXT NOT NULL UNIQUE,
+      boot_date TEXT NOT NULL,
+      started_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS terminal_history (
+      id TEXT PRIMARY KEY,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      boot_id INTEGER NOT NULL REFERENCES app_boots(id) ON DELETE CASCADE,
+      terminal_id INTEGER NOT NULL CHECK(terminal_id IN (1, 2, 3)),
+      bot_name TEXT NOT NULL DEFAULT 'User',
+      command TEXT NOT NULL,
+      cwd TEXT NOT NULL DEFAULT '',
+      output_excerpt TEXT NOT NULL DEFAULT '',
+      error TEXT,
+      queued_ms INTEGER NOT NULL DEFAULT 0,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      finished_at TEXT NOT NULL DEFAULT (datetime('now')),
+      day_key TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_terminal_history_proj_boot ON terminal_history(project_id, boot_id, finished_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_terminal_history_day ON terminal_history(project_id, day_key);
+
+    CREATE TABLE IF NOT EXISTS terminal_boot_summaries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      boot_id INTEGER NOT NULL REFERENCES app_boots(id) ON DELETE CASCADE,
+      summary_date TEXT NOT NULL,
+      boot_started_at TEXT NOT NULL,
+      command_count INTEGER NOT NULL DEFAULT 0,
+      error_count INTEGER NOT NULL DEFAULT 0,
+      bullets_json TEXT NOT NULL DEFAULT '[]',
+      summary_markdown TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(project_id, boot_id, summary_date)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_term_boot_summaries_proj ON terminal_boot_summaries(project_id, summary_date DESC, id DESC);
+
+    CREATE TABLE IF NOT EXISTS search_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
+      scope TEXT NOT NULL DEFAULT 'memory',
+      query TEXT NOT NULL,
+      result_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_search_history_created ON search_history(created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_search_history_scope ON search_history(scope, project_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS agent_metrics (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      bot_id INTEGER REFERENCES bots(id) ON DELETE SET NULL,
+      bot_name TEXT NOT NULL,
+      provider_id INTEGER,
+      provider_label TEXT NOT NULL DEFAULT '',
+      model_id TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'chat',
+      latency_ms INTEGER NOT NULL DEFAULT 0,
+      prompt_tokens INTEGER NOT NULL DEFAULT 0,
+      completion_tokens INTEGER NOT NULL DEFAULT 0,
+      total_tokens INTEGER NOT NULL DEFAULT 0,
+      tokens_estimated INTEGER NOT NULL DEFAULT 0,
+      tools_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'ok',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_agent_metrics_proj_time ON agent_metrics(project_id, created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_agent_metrics_bot ON agent_metrics(bot_id, project_id);
+
+    CREATE TABLE IF NOT EXISTS onboarding_submissions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      recipient TEXT NOT NULL,
+      answers_json TEXT NOT NULL,
+      compiled_subject TEXT NOT NULL,
+      compiled_text TEXT NOT NULL,
+      compiled_markdown TEXT NOT NULL,
+      delivery_status TEXT NOT NULL DEFAULT 'queued' CHECK(delivery_status IN ('queued', 'sent', 'failed')),
+      delivery_transport TEXT NOT NULL DEFAULT '',
+      delivery_error TEXT NOT NULL DEFAULT '',
+      sent_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_onboarding_status ON onboarding_submissions(delivery_status, id DESC);
   `);
 
   // Safe migrations for pre-existing local SQLite databases
+  const projectCols = db.prepare('PRAGMA table_info(projects)').all() as { name: string }[];
+  if (!projectCols.some((c) => c.name === 'custom_path')) {
+    db.exec("ALTER TABLE projects ADD COLUMN custom_path TEXT NOT NULL DEFAULT ''");
+  }
+
   const keyCols = db.prepare('PRAGMA table_info(keys)').all() as { name: string }[];
   if (!keyCols.some((c) => c.name === 'api_key_secret')) {
     db.exec("ALTER TABLE keys ADD COLUMN api_key_secret TEXT NOT NULL DEFAULT ''");
   }
   if (!keyCols.some((c) => c.name === 'max_tokens')) {
     db.exec('ALTER TABLE keys ADD COLUMN max_tokens INTEGER NOT NULL DEFAULT 0');
+  }
+
+  const msgCols = db.prepare('PRAGMA table_info(messages)').all() as { name: string }[];
+  if (!msgCols.some((c) => c.name === 'selected_tier')) {
+    db.exec("ALTER TABLE messages ADD COLUMN selected_tier TEXT NOT NULL DEFAULT ''");
+  }
+  if (!msgCols.some((c) => c.name === 'active_tools_json')) {
+    db.exec("ALTER TABLE messages ADD COLUMN active_tools_json TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!msgCols.some((c) => c.name === 'routed_model')) {
+    db.exec("ALTER TABLE messages ADD COLUMN routed_model TEXT NOT NULL DEFAULT ''");
   }
 
   // Mark any stale running background tasks left from an abrupt exit/restart as stopped
@@ -220,6 +356,7 @@ export function getDb(): DatabaseSync {
   ensureVaultFile();
   migratePlaintextKeysToVault(db);
   dbInstance = db;
+  ensureCurrentAppBoot(db);
   return db;
 }
 
@@ -355,6 +492,9 @@ function seedInitialDefaults(db: DatabaseSync): void {
   // Seed default app settings
   const defaults: Record<string, string> = {
     theme: 'dark',
+    workspace_bg: 'default',
+    workspace_bg_color: '#121316',
+    font_family: 'default',
     verbosity: 'concise',
     strict_free_only: 'false',
     active_project_id: String(defaultProjectId),
@@ -362,11 +502,25 @@ function seedInitialDefaults(db: DatabaseSync): void {
     max_output_tokens: '0',
     local_max_ram_mb: '4096',
     local_max_concurrent: '1',
+    gpu_mode: 'auto',
+    sound_effects: 'true',
+    sound_volume: '55',
+    local_fast_answer: 'true',
+    first_launch_completed: 'false',
+    first_launch_completed_at: '',
   };
   const upsertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   for (const [k, v] of Object.entries(defaults)) {
     upsertSetting.run(k, v);
   }
+}
+
+const VALID_WORKSPACE_BGS = new Set(['default', 'midnight', 'emerald', 'warm', 'grid', 'custom']);
+const VALID_FONT_FAMILIES = new Set(['default', 'inter', 'space', 'serif', 'mono', 'system']);
+
+function sanitizeHexColor(raw: unknown, fallback = '#121316'): string {
+  const s = String(raw ?? '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : fallback;
 }
 
 // --- Settings ---
@@ -387,8 +541,22 @@ export function getSettings(): AppSettings {
   const localMaxConcurrent = Number.isFinite(localConcRaw)
     ? Math.max(1, Math.min(8, Math.floor(localConcRaw)))
     : 1;
+  const rawGpuMode = map.get('gpu_mode');
+  const gpuMode: 'auto' | 'hardware' | 'software' =
+    rawGpuMode === 'hardware' || rawGpuMode === 'software' ? rawGpuMode : 'auto';
+  const soundVolumeRaw = Number(map.get('sound_volume') ?? 55);
+  const soundVolume = Number.isFinite(soundVolumeRaw)
+    ? Math.max(0, Math.min(100, Math.round(soundVolumeRaw)))
+    : 55;
+  const rawBg = String(map.get('workspace_bg') ?? 'default').trim().toLowerCase();
+  const workspaceBg = (VALID_WORKSPACE_BGS.has(rawBg) ? rawBg : 'default') as NonNullable<AppSettings['workspace_bg']>;
+  const rawFont = String(map.get('font_family') ?? 'default').trim().toLowerCase();
+  const fontFamily = (VALID_FONT_FAMILIES.has(rawFont) ? rawFont : 'default') as NonNullable<AppSettings['font_family']>;
   return {
     theme: map.get('theme') === 'light' ? 'light' : 'dark',
+    workspace_bg: workspaceBg,
+    workspace_bg_color: sanitizeHexColor(map.get('workspace_bg_color'), '#121316'),
+    font_family: fontFamily,
     verbosity: map.get('verbosity') === 'detailed' ? 'detailed' : 'concise',
     strict_free_only: map.get('strict_free_only') === 'true',
     active_project_id: activeProjRaw ? Number(activeProjRaw) : null,
@@ -396,6 +564,12 @@ export function getSettings(): AppSettings {
     max_output_tokens: maxOutputTokens,
     local_max_ram_mb: localMaxRamMb,
     local_max_concurrent: localMaxConcurrent,
+    gpu_mode: gpuMode,
+    sound_effects: map.get('sound_effects') !== 'false',
+    sound_volume: soundVolume,
+    local_fast_answer: map.get('local_fast_answer') !== 'false',
+    first_launch_completed: map.get('first_launch_completed') === 'true',
+    first_launch_completed_at: map.get('first_launch_completed_at') ?? '',
   };
 }
 
@@ -403,6 +577,17 @@ export function updateSettings(partial: Partial<AppSettings>): AppSettings {
   const db = getDb();
   const stmt = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
   if (partial.theme !== undefined) stmt.run('theme', partial.theme === 'light' ? 'light' : 'dark');
+  if (partial.workspace_bg !== undefined) {
+    const rawBg = String(partial.workspace_bg).trim().toLowerCase();
+    stmt.run('workspace_bg', VALID_WORKSPACE_BGS.has(rawBg) ? rawBg : 'default');
+  }
+  if (partial.workspace_bg_color !== undefined) {
+    stmt.run('workspace_bg_color', sanitizeHexColor(partial.workspace_bg_color, '#121316'));
+  }
+  if (partial.font_family !== undefined) {
+    const rawFont = String(partial.font_family).trim().toLowerCase();
+    stmt.run('font_family', VALID_FONT_FAMILIES.has(rawFont) ? rawFont : 'default');
+  }
   if (partial.verbosity !== undefined) stmt.run('verbosity', partial.verbosity === 'detailed' ? 'detailed' : 'concise');
   if (partial.strict_free_only !== undefined) stmt.run('strict_free_only', String(Boolean(partial.strict_free_only)));
   if (partial.active_project_id !== undefined) {
@@ -421,51 +606,176 @@ export function updateSettings(partial: Partial<AppSettings>): AppSettings {
     const clamped = Math.max(1, Math.min(8, Math.floor(Number(partial.local_max_concurrent) || 1)));
     stmt.run('local_max_concurrent', String(clamped));
   }
+  if (partial.gpu_mode !== undefined) {
+    const raw = String(partial.gpu_mode).trim().toLowerCase();
+    const safeMode = raw === 'hardware' || raw === 'software' ? raw : 'auto';
+    stmt.run('gpu_mode', safeMode);
+  }
+  if (partial.sound_effects !== undefined) {
+    stmt.run('sound_effects', partial.sound_effects ? 'true' : 'false');
+  }
+  if (partial.sound_volume !== undefined) {
+    const clampedVol = Math.max(0, Math.min(100, Math.round(Number(partial.sound_volume ?? 55))));
+    stmt.run('sound_volume', String(Number.isFinite(clampedVol) ? clampedVol : 55));
+  }
+  if (partial.local_fast_answer !== undefined) {
+    stmt.run('local_fast_answer', partial.local_fast_answer ? 'true' : 'false');
+  }
+  if (partial.first_launch_completed !== undefined) {
+    stmt.run('first_launch_completed', partial.first_launch_completed ? 'true' : 'false');
+  }
+  if (partial.first_launch_completed_at !== undefined) {
+    stmt.run('first_launch_completed_at', String(partial.first_launch_completed_at).trim().slice(0, 64));
+  }
   return getSettings();
 }
 
 // --- Projects ---
+interface RawProjectRow {
+  id: number;
+  name: string;
+  folder_name: string;
+  custom_path: string;
+  created_at: string;
+}
+
+function hydrateProjectRow(r: RawProjectRow): Project {
+  const customRaw = String(r.custom_path || '').trim();
+  if (customRaw) {
+    let resolved = customRaw;
+    try {
+      resolved = normalizeDroppedFolderPath(customRaw);
+    } catch {
+      resolved = path.resolve(customRaw);
+    }
+    const exists = fs.existsSync(resolved);
+    if (exists && !readProjectManifest(resolved)) {
+      try {
+        writeProjectManifest(resolved, { projectId: r.id, name: r.name, folderName: r.folder_name });
+      } catch {
+        // Non-fatal if directory is read-only
+      }
+    }
+    return {
+      id: Number(r.id),
+      name: String(r.name),
+      folder_name: String(r.folder_name),
+      workspace_path: resolved,
+      custom_path: resolved,
+      is_custom_location: true,
+      folder_exists: exists,
+      created_at: String(r.created_at),
+    };
+  }
+  const wsPath = ensureProjectWorkspace(r.folder_name);
+  if (!readProjectManifest(wsPath)) {
+    try {
+      writeProjectManifest(wsPath, { projectId: r.id, name: r.name, folderName: r.folder_name });
+    } catch {
+      // ignore
+    }
+  }
+  return {
+    id: Number(r.id),
+    name: String(r.name),
+    folder_name: String(r.folder_name),
+    workspace_path: wsPath,
+    custom_path: '',
+    is_custom_location: false,
+    folder_exists: fs.existsSync(wsPath),
+    created_at: String(r.created_at),
+  };
+}
+
+function assertUniqueProjectPath(db: DatabaseSync, targetPath: string, excludeProjectId?: number): void {
+  const normTarget = path.resolve(targetPath).toLowerCase();
+  const rows = db
+    .prepare('SELECT id, name, folder_name, custom_path, created_at FROM projects ORDER BY id ASC')
+    .all() as unknown as RawProjectRow[];
+  const sep = path.sep;
+  for (const r of rows) {
+    if (excludeProjectId !== undefined && Number(r.id) === excludeProjectId) continue;
+    const existingPath = r.custom_path
+      ? path.resolve(r.custom_path)
+      : path.resolve(WORKSPACES_ROOT, sanitizeFolderName(r.folder_name));
+    const normExisting = existingPath.toLowerCase();
+    if (
+      normExisting === normTarget ||
+      normTarget.startsWith(normExisting.replace(/[/\\]+$/, '') + sep) ||
+      normExisting.startsWith(normTarget.replace(/[/\\]+$/, '') + sep)
+    ) {
+      throw new Error(
+        `Folder "${targetPath}" overlaps with project "${r.name}". Each project must have its own separate folder.`,
+      );
+    }
+  }
+}
+
 export function listProjects(): Project[] {
   const db = getDb();
-  const rows = db.prepare('SELECT id, name, folder_name, created_at FROM projects ORDER BY id ASC').all() as {
-    id: number;
-    name: string;
-    folder_name: string;
-    created_at: string;
-  }[];
-  return rows.map((r) => ({
-    ...r,
-    workspace_path: ensureProjectWorkspace(r.folder_name),
-  }));
+  const rows = db
+    .prepare('SELECT id, name, folder_name, custom_path, created_at FROM projects ORDER BY id ASC')
+    .all() as unknown as RawProjectRow[];
+  return rows.map(hydrateProjectRow);
 }
 
 export function getProjectById(id: number): Project | null {
   const db = getDb();
-  const row = db.prepare('SELECT id, name, folder_name, created_at FROM projects WHERE id = ?').get(id) as
-    | { id: number; name: string; folder_name: string; created_at: string }
-    | undefined;
+  const row = db
+    .prepare('SELECT id, name, folder_name, custom_path, created_at FROM projects WHERE id = ?')
+    .get(id) as RawProjectRow | undefined;
   if (!row) return null;
-  return { ...row, workspace_path: ensureProjectWorkspace(row.folder_name) };
+  return hydrateProjectRow(row);
 }
 
-export function createProject(name: string): Project {
-  const trimmed = name.trim();
+function allocateUniqueFolderName(db: DatabaseSync, baseName: string): string {
+  const base = sanitizeFolderName(baseName);
+  let candidate = base;
+  let suffix = 2;
+  while (
+    db.prepare('SELECT id FROM projects WHERE lower(folder_name) = lower(?) LIMIT 1').get(candidate)
+  ) {
+    candidate = `${base.slice(0, 56)}_${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+}
+
+export function createProject(name: string, customLocation?: string | null): Project {
+  const trimmed = name.trim().slice(0, 64);
   if (!trimmed) throw new Error('Project name is required.');
-  const folderName = sanitizeFolderName(trimmed);
-  const workspacePath = ensureProjectWorkspace(folderName);
   const db = getDb();
+
+  const dupName = db
+    .prepare('SELECT id FROM projects WHERE lower(name) = lower(?) LIMIT 1')
+    .get(trimmed) as { id: number } | undefined;
+  if (dupName) {
+    throw new Error(`A project named "${trimmed}" already exists.`);
+  }
+
+  const folderName = allocateUniqueFolderName(db, trimmed);
+  const customRaw = String(customLocation || '').trim();
+  let workspacePath: string;
+  let storedCustomPath = '';
+
+  if (customRaw) {
+    workspacePath = resolveDedicatedProjectFolder(folderName, customRaw, { mode: 'create' });
+    assertUniqueProjectPath(db, workspacePath);
+    fs.mkdirSync(workspacePath, { recursive: true });
+    storedCustomPath = workspacePath;
+  } else {
+    workspacePath = ensureProjectWorkspace(folderName);
+    assertUniqueProjectPath(db, workspacePath);
+  }
+
   const info = db
-    .prepare('INSERT INTO projects (name, folder_name) VALUES (?, ?)')
-    .run(trimmed.slice(0, 64), folderName);
+    .prepare('INSERT INTO projects (name, folder_name, custom_path) VALUES (?, ?, ?)')
+    .run(trimmed, folderName, storedCustomPath);
   const id = Number(info.lastInsertRowid);
+  writeProjectManifest(workspacePath, { projectId: id, name: trimmed, folderName });
   updateSettings({ active_project_id: id });
-  return {
-    id,
-    name: trimmed.slice(0, 64),
-    folder_name: folderName,
-    workspace_path: workspacePath,
-    created_at: new Date().toISOString(),
-  };
+
+  return getProjectById(id)!;
 }
 
 export function renameProject(id: number, name: string): Project | null {
@@ -481,7 +791,229 @@ export function renameProject(id: number, name: string): Project | null {
     throw new Error(`A workspace named "${trimmed}" already exists.`);
   }
   db.prepare('UPDATE projects SET name = ? WHERE id = ?').run(trimmed, id);
+  if (fs.existsSync(existing.workspace_path)) {
+    try {
+      writeProjectManifest(existing.workspace_path, {
+        projectId: id,
+        name: trimmed,
+        folderName: existing.folder_name,
+      });
+    } catch {
+      // ignore
+    }
+  }
   return getProjectById(id);
+}
+
+export function updateProjectLocation(
+  id: number,
+  targetLocation: string,
+  mode: 'move' | 'relink' | 'reset' = 'move',
+): Project {
+  const existing = getProjectById(id);
+  if (!existing) throw new Error('Project not found.');
+  const db = getDb();
+
+  let newPath: string;
+  let nextCustomPath = '';
+
+  if (mode === 'reset') {
+    newPath = ensureProjectWorkspace(existing.folder_name);
+    assertUniqueProjectPath(db, newPath, id);
+    if (path.resolve(existing.workspace_path) !== path.resolve(newPath) && fs.existsSync(existing.workspace_path)) {
+      moveProjectWorkspaceDir(existing.workspace_path, newPath);
+    }
+    nextCustomPath = '';
+  } else if (mode === 'relink') {
+    newPath = resolveDedicatedProjectFolder(existing.folder_name, targetLocation, {
+      mode: 'relink',
+      projectId: id,
+    });
+    assertUniqueProjectPath(db, newPath, id);
+    nextCustomPath = newPath;
+  } else {
+    newPath = resolveDedicatedProjectFolder(existing.folder_name, targetLocation, {
+      mode: 'move',
+      projectId: id,
+    });
+    assertUniqueProjectPath(db, newPath, id);
+    moveProjectWorkspaceDir(existing.workspace_path, newPath);
+    nextCustomPath = newPath;
+  }
+
+  db.prepare('UPDATE projects SET custom_path = ? WHERE id = ?').run(nextCustomPath, id);
+  writeProjectManifest(newPath, {
+    projectId: id,
+    name: existing.name,
+    folderName: existing.folder_name,
+  });
+  return getProjectById(id)!;
+}
+
+export function getProjectDeletionPreview(id: number): ProjectDeletionPreview | null {
+  const project = getProjectById(id);
+  if (!project) return null;
+  const db = getDb();
+
+  const botCount = Number(
+    (db.prepare('SELECT COUNT(*) as c FROM bots WHERE project_id = ?').get(id) as { c: number }).c,
+  );
+  const messageCount = Number(
+    (
+      db
+        .prepare('SELECT COUNT(*) as c FROM messages WHERE chat_id IN (SELECT id FROM chats WHERE project_id = ?)')
+        .get(id) as { c: number }
+    ).c,
+  );
+  const memoryCount = Number(
+    (db.prepare('SELECT COUNT(*) as c FROM memories WHERE project_id = ?').get(id) as { c: number }).c,
+  );
+  const terminalHistoryCount = Number(
+    (db.prepare('SELECT COUNT(*) as c FROM terminal_history WHERE project_id = ?').get(id) as { c: number }).c,
+  );
+  const terminalSummaryCount = Number(
+    (db.prepare('SELECT COUNT(*) as c FROM terminal_boot_summaries WHERE project_id = ?').get(id) as { c: number }).c,
+  );
+  const searchHistoryCount = Number(
+    (db.prepare('SELECT COUNT(*) as c FROM search_history WHERE project_id = ?').get(id) as { c: number }).c,
+  );
+  const cronJobCount = Number(
+    (db.prepare('SELECT COUNT(*) as c FROM jobs WHERE project_id = ?').get(id) as { c: number }).c,
+  );
+  const activeTaskCount = Number(
+    (db.prepare('SELECT COUNT(*) as c FROM active_tasks WHERE project_id = ?').get(id) as { c: number }).c,
+  );
+  const disk = countWorkspaceDiskEntries(project.workspace_path);
+
+  return {
+    projectId: project.id,
+    name: project.name,
+    folderName: project.folder_name,
+    workspacePath: project.workspace_path,
+    isCustomLocation: Boolean(project.is_custom_location),
+    folderExists: disk.exists,
+    botCount,
+    messageCount,
+    memoryCount,
+    terminalHistoryCount,
+    terminalSummaryCount,
+    searchHistoryCount,
+    cronJobCount,
+    activeTaskCount,
+    diskFileCount: disk.fileCount,
+    diskFolderCount: disk.folderCount,
+  };
+}
+
+export function deleteProjectPermanently(
+  id: number,
+  options: { confirmPermanent?: boolean; confirmName?: string } = {},
+): {
+  deletedProjectId: number;
+  deletedName: string;
+  deletedFolderPath: string;
+  folderDeleted: boolean;
+  erasedCounts: {
+    bots: number;
+    messages: number;
+    memories: number;
+    terminalHistory: number;
+    terminalSummaries: number;
+    searchHistory: number;
+    jobs: number;
+    tasks: number;
+  };
+  nextActiveProjectId: number;
+  projects: Project[];
+} {
+  if (!options.confirmPermanent) {
+    throw new Error('Permanent deletion requires explicit confirmation.');
+  }
+  const project = getProjectById(id);
+  if (!project) {
+    throw new Error('Project not found.');
+  }
+  const confirmName = String(options.confirmName || '').trim();
+  if (confirmName && confirmName.toLowerCase() !== project.name.toLowerCase()) {
+    throw new Error(`Confirmation name did not match "${project.name}".`);
+  }
+
+  const db = getDb();
+  const preview = getProjectDeletionPreview(id)!;
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    // 1. Delete all memories belonging to this project OR its bots (memories has ON DELETE SET NULL, so explicit delete is mandatory for zero traces!)
+    db.prepare(
+      'DELETE FROM memories WHERE project_id = ? OR bot_id IN (SELECT id FROM bots WHERE project_id = ?)',
+    ).run(id, id);
+
+    // 2. Delete all messages, chats, active tasks, scheduled jobs, terminal history, launch summaries, search history, and bots
+    db.prepare(
+      'DELETE FROM messages WHERE chat_id IN (SELECT id FROM chats WHERE project_id = ?) OR sender_bot_id IN (SELECT id FROM bots WHERE project_id = ?)',
+    ).run(id, id);
+    db.prepare('DELETE FROM active_tasks WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM jobs WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM terminal_history WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM terminal_boot_summaries WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM search_history WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM agent_metrics WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM team_work_runs WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM project_governance WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM chats WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM bots WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback errors
+    }
+    throw err;
+  }
+
+  // Permanently delete the entire project folder on disk
+  const diskRes = permanentlyDeleteProjectDir(project.workspace_path, id);
+
+  // Ensure at least one clean workspace exists if the user deleted their only remaining project
+  let remaining = listProjects();
+  if (remaining.length === 0) {
+    const freshName = project.name.toLowerCase() === 'default' ? 'Default' : 'Default';
+    const freshFolder = allocateUniqueFolderName(db, freshName);
+    const freshPath = ensureProjectWorkspace(freshFolder);
+    const info = db
+      .prepare("INSERT INTO projects (name, folder_name, custom_path) VALUES (?, ?, '')")
+      .run(freshName, freshFolder);
+    const newId = Number(info.lastInsertRowid);
+    writeProjectManifest(freshPath, { projectId: newId, name: freshName, folderName: freshFolder });
+    remaining = listProjects();
+  }
+
+  const nextActiveProjectId = remaining[0].id;
+  const currentSettings = getSettings();
+  if (currentSettings.active_project_id === id || !remaining.some((p) => p.id === currentSettings.active_project_id)) {
+    updateSettings({ active_project_id: nextActiveProjectId });
+  }
+
+  return {
+    deletedProjectId: id,
+    deletedName: project.name,
+    deletedFolderPath: diskRes.path,
+    folderDeleted: diskRes.deleted,
+    erasedCounts: {
+      bots: preview.botCount,
+      messages: preview.messageCount,
+      memories: preview.memoryCount,
+      terminalHistory: preview.terminalHistoryCount,
+      terminalSummaries: preview.terminalSummaryCount,
+      searchHistory: preview.searchHistoryCount,
+      jobs: preview.cronJobCount,
+      tasks: preview.activeTaskCount,
+    },
+    nextActiveProjectId: getSettings().active_project_id ?? nextActiveProjectId,
+    projects: remaining,
+  };
 }
 
 // --- Providers (keys table) ---
@@ -726,6 +1258,47 @@ function resolveDefaultProjectId(db: DatabaseSync): number {
   return first ? Number(first.id) : 1;
 }
 
+export const PROVIDER_MODEL_PRESETS: Record<string, { label: string; model_id: string }[]> = {
+  gemini: [
+    { label: 'Gemini Hydrogen', model_id: 'gemini-4-hydrogen' },
+    { label: 'Gemini Flash-Lite', model_id: 'gemini-3.1-flash-lite' },
+    { label: 'Gemini Neon', model_id: 'gemini-4-neon' },
+    { label: 'Gemini 2.5 Flash', model_id: 'gemini-2.5-flash' },
+    { label: 'Gemini 2.5 Pro', model_id: 'gemini-2.5-pro' },
+  ],
+  openrouter: [
+    { label: 'OpenRouter Auto (Free Router)', model_id: 'openrouter/free' },
+    { label: 'Nemotron 3 Ultra 550B', model_id: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+    { label: 'Nemotron 3.5 Lightning', model_id: 'nvidia/nemotron-3.5-lightning:free' },
+    { label: 'Recursive Flint v1.0', model_id: 'recursive/flint-v1.0:free' },
+    { label: 'Qwen3 235B A22B (Free)', model_id: 'qwen/qwen3-235b-a22b:free' },
+    { label: 'DeepSeek R1 (Free)', model_id: 'deepseek/deepseek-r1:free' },
+    { label: 'Llama 3.3 70B Instruct (Free)', model_id: 'meta-llama/llama-3.3-70b-instruct:free' },
+  ],
+  groq: [
+    { label: 'Llama 3.3 70B Versatile', model_id: 'llama-3.3-70b-versatile' },
+    { label: 'Llama 3.1 8B Instant', model_id: 'llama-3.1-8b-instant' },
+    { label: 'Qwen 2.5 Coder 32B', model_id: 'qwen-2.5-coder-32b' },
+    { label: 'DeepSeek R1 Distill Llama 70B', model_id: 'deepseek-r1-distill-llama-70b' },
+  ],
+  openai_compat: [
+    { label: 'GPT-4o Mini', model_id: 'gpt-4o-mini' },
+    { label: 'GPT-4.1 Mini', model_id: 'gpt-4.1-mini' },
+    { label: 'Claude 3.7 Sonnet', model_id: 'claude-3-7-sonnet-latest' },
+  ],
+  local: [
+    { label: 'Llama 3.2 3B (Ollama)', model_id: 'llama3.2:3b' },
+    { label: 'Qwen 2.5 Coder 7B (Ollama)', model_id: 'qwen2.5-coder:7b' },
+    { label: 'DeepSeek R1 7B (Ollama)', model_id: 'deepseek-r1:7b' },
+    { label: 'Gemma 3 4B (Ollama)', model_id: 'gemma3:4b' },
+    { label: 'Local GGUF / llama-server', model_id: 'local-model' },
+  ],
+};
+
+export function getModelPresets(): Record<string, { label: string; model_id: string }[]> {
+  return JSON.parse(JSON.stringify(PROVIDER_MODEL_PRESETS));
+}
+
 function migrateBotsTable(db: DatabaseSync): void {
   const cols = new Set(
     (db.prepare('PRAGMA table_info(bots)').all() as { name: string }[]).map((c) => c.name),
@@ -752,6 +1325,10 @@ function migrateBotsTable(db: DatabaseSync): void {
           description TEXT NOT NULL DEFAULT '',
           system_prompt TEXT NOT NULL DEFAULT '',
           provider_id INTEGER REFERENCES keys(id) ON DELETE SET NULL,
+          model_override TEXT NOT NULL DEFAULT '',
+          pending_provider_id INTEGER REFERENCES keys(id) ON DELETE SET NULL,
+          pending_model_override TEXT,
+          has_pending_switch INTEGER NOT NULL DEFAULT 0,
           tools_json TEXT NOT NULL DEFAULT '["files","memory","python_eval"]',
           accent_hue INTEGER NOT NULL DEFAULT 218,
           avatar_seed INTEGER NOT NULL DEFAULT 17,
@@ -778,6 +1355,65 @@ function migrateBotsTable(db: DatabaseSync): void {
       db.exec('PRAGMA foreign_keys = ON;');
     }
   }
+
+  const botColsAfter = new Set(
+    (db.prepare('PRAGMA table_info(bots)').all() as { name: string }[]).map((c) => c.name),
+  );
+  if (!botColsAfter.has('model_override')) {
+    db.exec("ALTER TABLE bots ADD COLUMN model_override TEXT NOT NULL DEFAULT ''");
+  }
+  if (!botColsAfter.has('pending_provider_id')) {
+    db.exec('ALTER TABLE bots ADD COLUMN pending_provider_id INTEGER REFERENCES keys(id) ON DELETE SET NULL');
+  }
+  if (!botColsAfter.has('pending_model_override')) {
+    db.exec('ALTER TABLE bots ADD COLUMN pending_model_override TEXT');
+  }
+  if (!botColsAfter.has('has_pending_switch')) {
+    db.exec('ALTER TABLE bots ADD COLUMN has_pending_switch INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!botColsAfter.has('personality')) {
+    db.exec("ALTER TABLE bots ADD COLUMN personality TEXT NOT NULL DEFAULT 'neutral'");
+  }
+
+  const chatCols = new Set(
+    (db.prepare('PRAGMA table_info(chats)').all() as { name: string }[]).map((c) => c.name),
+  );
+  if (!chatCols.has('handover_summary')) {
+    db.exec("ALTER TABLE chats ADD COLUMN handover_summary TEXT NOT NULL DEFAULT ''");
+  }
+  if (!chatCols.has('last_handover_at')) {
+    db.exec('ALTER TABLE chats ADD COLUMN last_handover_at TEXT');
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS project_governance (
+      project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+      leader_bot_id INTEGER REFERENCES bots(id) ON DELETE SET NULL,
+      governance_mode TEXT NOT NULL DEFAULT 'leader_controlled',
+      designated_bot_id INTEGER REFERENCES bots(id) ON DELETE SET NULL,
+      leader_rules TEXT NOT NULL DEFAULT '1. Follow the Project Leader plan before modifying files.\n2. Keep responses technical, concise, and verified.\n3. Report findings clearly to the team.',
+      strict_leader_gate INTEGER NOT NULL DEFAULT 1,
+      helper_bot_id INTEGER REFERENCES bots(id) ON DELETE SET NULL,
+      helper_scope_mode TEXT NOT NULL DEFAULT 'entire_project',
+      helper_range_bot_ids_json TEXT NOT NULL DEFAULT '[]',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS team_work_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      goal TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'running',
+      control_signal TEXT NOT NULL DEFAULT 'run',
+      current_turn INTEGER NOT NULL DEFAULT 0,
+      max_turns INTEGER NOT NULL DEFAULT 6,
+      active_speaker_bot_id INTEGER REFERENCES bots(id) ON DELETE SET NULL,
+      turns_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
 
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_bots_project_name_ci ON bots(project_id, LOWER(name));');
 }
@@ -823,7 +1459,16 @@ export function listBots(projectId?: number): Bot[] {
     name: String(r.name),
     description: String(r.description ?? ''),
     system_prompt: String(r.system_prompt ?? ''),
+    personality: normalizePersonality(r.personality),
     provider_id: r.provider_id === null || r.provider_id === undefined ? null : Number(r.provider_id),
+    model_override: String(r.model_override ?? ''),
+    pending_provider_id:
+      r.pending_provider_id === null || r.pending_provider_id === undefined ? null : Number(r.pending_provider_id),
+    pending_model_override:
+      r.pending_model_override === null || r.pending_model_override === undefined
+        ? null
+        : String(r.pending_model_override),
+    has_pending_switch: Boolean(r.has_pending_switch),
     tools: JSON.parse(String(r.tools_json ?? '[]')) as BotToolId[],
     accent_hue: Number(r.accent_hue ?? 218),
     avatar_seed: Number(r.avatar_seed ?? 17),
@@ -840,7 +1485,9 @@ export function createBot(input: {
   name: string;
   description?: string;
   system_prompt?: string;
+  personality?: string;
   provider_id?: number | null;
+  model_override?: string;
   tools?: BotToolId[];
   accent_hue?: number;
   avatar_seed?: number;
@@ -848,7 +1495,7 @@ export function createBot(input: {
   team_label?: string;
 }): Bot {
   const db = getDb();
-  const name = input.name.trim().slice(0, 48);
+  const name = input.name.trim().replace(/\s+/g, ' ').slice(0, 48);
   if (!name) throw new Error('Agent name is required.');
 
   let projectId =
@@ -876,22 +1523,29 @@ export function createBot(input: {
     : (['files', 'memory', 'python_eval', 'terminal', 'web_search', 'fetch_url', 'browser', 'delegate'] as BotToolId[]);
   const roleTier = normalizeRoleTier(input.role_tier);
   const teamLabel = String(input.team_label ?? '').trim().slice(0, 32);
+  const rawOverride = String(input.model_override ?? '').trim().slice(0, 120);
+  const modelOverride = ['auto', 'auto (smart tiered)', 'smart', 'auto-route'].includes(rawOverride.toLowerCase())
+    ? ''
+    : rawOverride;
+  const personality = normalizePersonality(input.personality);
 
   const info = db
     .prepare(
       `INSERT INTO bots (
-        project_id, name, description, system_prompt,
-        provider_id, tools_json, accent_hue, avatar_seed,
+        project_id, name, description, system_prompt, personality,
+        provider_id, model_override, tools_json, accent_hue, avatar_seed,
         role_tier, team_label
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       projectId,
       name,
       (input.description ?? '').trim().slice(0, 180),
       (input.system_prompt ?? '').trim(),
+      personality,
       input.provider_id ?? null,
+      modelOverride,
       JSON.stringify(tools),
       hue,
       seed,
@@ -901,6 +1555,78 @@ export function createBot(input: {
   return listBots().find((b) => b.id === Number(info.lastInsertRowid))!;
 }
 
+export function hasRunningTaskForBot(botId: number): boolean {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT id FROM active_tasks WHERE bot_id = ? AND status = 'running' LIMIT 1")
+    .get(botId) as { id: number } | undefined;
+  return Boolean(row);
+}
+
+function describeRoute(providerId: number | null | undefined, modelOverride?: string | null): string {
+  const cleanMod = String(modelOverride ?? '').trim();
+  if (providerId === null || providerId === undefined) {
+    return cleanMod ? `Auto-Route (${cleanMod})` : 'Auto-Route';
+  }
+  const prov = listProviders().find((p) => p.id === Number(providerId));
+  if (!prov) return cleanMod ? `Route #${providerId} (${cleanMod})` : `Route #${providerId}`;
+  const effMod = cleanMod || prov.model_id;
+  return `${prov.label} (${effMod})`;
+}
+
+export function buildHandoverSummary(
+  chatId: number,
+  fromProviderLabel: string,
+  toProviderLabel: string,
+): string {
+  const chat = getChatById(chatId);
+  const msgs = listMessages(chatId);
+  if (msgs.length === 0) return '';
+
+  const userMsgs = msgs.filter((m) => m.role === 'user');
+  const assistantMsgs = msgs.filter((m) => m.role === 'assistant');
+  const firstGoal = userMsgs[0] ? userMsgs[0].content.trim().replace(/\s+/g, ' ').slice(0, 220) : 'None';
+  const latestReq =
+    userMsgs.length > 0 ? userMsgs[userMsgs.length - 1].content.trim().replace(/\s+/g, ' ').slice(0, 240) : 'None';
+
+  const toolsTouched: string[] = [];
+  const filesTouched: string[] = [];
+  for (const m of msgs) {
+    for (const t of m.tools_used || []) {
+      if (t.tool && !toolsTouched.includes(t.tool)) toolsTouched.push(t.tool);
+      const p = String((t.args as Record<string, unknown>)?.path ?? (t.args as Record<string, unknown>)?.filename ?? '').trim();
+      if (p && !filesTouched.includes(p)) filesTouched.push(p);
+    }
+  }
+
+  const recentDigest = msgs
+    .slice(-6)
+    .map((m) => {
+      const speaker = m.role === 'user' ? 'User' : m.sender_bot_name || 'Agent';
+      const snippet = m.content.trim().replace(/\s+/g, ' ').slice(0, 180);
+      return `  * ${speaker}: ${snippet}`;
+    })
+    .join('\n');
+
+  const lines = [
+    `[API Handover Summary: ${fromProviderLabel} -> ${toProviderLabel}]`,
+    `- Primary Goal: ${firstGoal}`,
+    `- Latest User Request: ${latestReq}`,
+    `- Turns Completed: ${userMsgs.length} user / ${assistantMsgs.length} agent messages`,
+  ];
+  if (toolsTouched.length > 0) {
+    lines.push(`- Tools Executed: ${toolsTouched.join(', ')}`);
+  }
+  if (filesTouched.length > 0) {
+    lines.push(`- Workspace Files Touched: ${filesTouched.join(', ')}`);
+  }
+  if (chat?.rolling_summary) {
+    lines.push(`- Prior Compacted Context: ${chat.rolling_summary.slice(0, 240)}`);
+  }
+  lines.push('- Recent Communication Log:', recentDigest);
+  return lines.join('\n');
+}
+
 export function updateBot(
   id: number,
   input: Partial<{
@@ -908,19 +1634,25 @@ export function updateBot(
     name: string;
     description: string;
     system_prompt: string;
+    personality: string;
     provider_id: number | null;
+    model_override: string;
+    has_pending_switch: boolean;
+    defer_if_busy: boolean;
+    simulate_busy: boolean;
+    chat_id: number | null;
     tools: BotToolId[];
     accent_hue: number;
     avatar_seed: number;
     role_tier: string;
     team_label: string;
   }>,
-): Bot | null {
+): (Bot & Record<string, unknown>) | null {
   const db = getDb();
   const existing = listBots().find((b) => b.id === id);
   if (!existing) return null;
 
-  const nextName = input.name !== undefined ? input.name.trim().slice(0, 48) : existing.name;
+  const nextName = input.name !== undefined ? input.name.trim().replace(/\s+/g, ' ').slice(0, 48) : existing.name;
   if (!nextName) throw new Error('Agent name is required.');
   const targetProjectId =
     input.project_id !== undefined && Number.isFinite(Number(input.project_id))
@@ -934,14 +1666,94 @@ export function updateBot(
     throw new Error(`A bot named "${nextName}" already exists in this workspace.`);
   }
 
+  if (input.has_pending_switch === false) {
+    db.prepare(
+      'UPDATE bots SET pending_provider_id = NULL, pending_model_override = NULL, has_pending_switch = 0 WHERE id = ?',
+    ).run(id);
+    const cleared = listBots().find((b) => b.id === id)!;
+    return { ...cleared, bot: cleared, switch_status: 'cancelled', bots: listBots() };
+  }
+
   const nextRoleTier = input.role_tier !== undefined ? normalizeRoleTier(input.role_tier) : existing.role_tier;
   const nextTeamLabel =
     input.team_label !== undefined ? String(input.team_label ?? '').trim().slice(0, 32) : existing.team_label;
+  const nextPersonality =
+    input.personality !== undefined
+      ? normalizePersonality(input.personality)
+      : normalizePersonality(existing.personality);
+
+  const reqProv = input.provider_id !== undefined ? input.provider_id : existing.provider_id;
+  const rawReqModel =
+    input.model_override !== undefined
+      ? String(input.model_override ?? '').trim().slice(0, 120)
+      : String(existing.model_override ?? '');
+  const reqModel = ['auto', 'auto (smart tiered)', 'smart', 'auto-route'].includes(rawReqModel.toLowerCase())
+    ? ''
+    : rawReqModel;
+
+  const apiChanging = reqProv !== existing.provider_id || reqModel !== String(existing.model_override ?? '');
+  const isBusy = Boolean(input.simulate_busy) || (input.defer_if_busy !== false && hasRunningTaskForBot(id));
+
+  let nextProv = existing.provider_id;
+  let nextModel = String(existing.model_override ?? '');
+  let pendingProv = existing.pending_provider_id ?? null;
+  let pendingModel = existing.pending_model_override ?? null;
+  let hasPending = existing.has_pending_switch ? 1 : 0;
+  let switchStatus: 'unchanged' | 'applied' | 'queued' = 'unchanged';
+  let handoverSummary = '';
+  let handoverMessage: ChatMessage | null = null;
+
+  if (apiChanging) {
+    if (isBusy) {
+      pendingProv = reqProv;
+      pendingModel = reqModel;
+      hasPending = 1;
+      switchStatus = 'queued';
+    } else {
+      const fromLabel = describeRoute(existing.provider_id, existing.model_override);
+      const toLabel = describeRoute(reqProv, reqModel);
+      nextProv = reqProv;
+      nextModel = reqModel;
+      pendingProv = null;
+      pendingModel = null;
+      hasPending = 0;
+      switchStatus = 'applied';
+
+      const targetChatId =
+        input.chat_id ||
+        ((
+          db
+            .prepare('SELECT id FROM chats WHERE bot_id = ? AND project_id = ? ORDER BY updated_at DESC, id DESC LIMIT 1')
+            .get(id, targetProjectId) as { id?: number } | undefined
+        )?.id ?? null);
+      if (targetChatId) {
+        handoverSummary = buildHandoverSummary(Number(targetChatId), fromLabel, toLabel);
+        if (handoverSummary) {
+          const prevChat = getChatById(Number(targetChatId));
+          const mergedRolling = prevChat?.rolling_summary
+            ? `${prevChat.rolling_summary}\n\n${handoverSummary}`.slice(-3800)
+            : handoverSummary.slice(-3800);
+          db.prepare(
+            "UPDATE chats SET handover_summary = ?, rolling_summary = ?, last_handover_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+          ).run(handoverSummary, mergedRolling, Number(targetChatId));
+          handoverMessage = insertMessage({
+            chat_id: Number(targetChatId),
+            role: 'assistant',
+            sender_bot_id: id,
+            sender_bot_name: nextName,
+            content: handoverSummary,
+            model_trace: `API Handover · ${toLabel}`,
+          });
+        }
+      }
+    }
+  }
 
   db.prepare(
     `UPDATE bots
-     SET project_id = ?, name = ?, description = ?, system_prompt = ?,
-         provider_id = ?, tools_json = ?, accent_hue = ?, avatar_seed = ?,
+     SET project_id = ?, name = ?, description = ?, system_prompt = ?, personality = ?,
+         provider_id = ?, model_override = ?, pending_provider_id = ?, pending_model_override = ?, has_pending_switch = ?,
+         tools_json = ?, accent_hue = ?, avatar_seed = ?,
          role_tier = ?, team_label = ?
      WHERE id = ?`,
   ).run(
@@ -949,7 +1761,12 @@ export function updateBot(
     nextName,
     input.description !== undefined ? input.description.trim().slice(0, 180) : existing.description,
     input.system_prompt !== undefined ? input.system_prompt.trim() : existing.system_prompt,
-    input.provider_id !== undefined ? input.provider_id : existing.provider_id,
+    nextPersonality,
+    nextProv,
+    nextModel,
+    pendingProv,
+    pendingModel,
+    hasPending,
     JSON.stringify(input.tools !== undefined ? input.tools : existing.tools),
     input.accent_hue !== undefined ? Number(input.accent_hue) : existing.accent_hue,
     input.avatar_seed !== undefined && Number.isFinite(input.avatar_seed)
@@ -959,12 +1776,103 @@ export function updateBot(
     nextTeamLabel,
     id,
   );
-  return listBots().find((b) => b.id === id) ?? null;
+  const updated = listBots().find((b) => b.id === id)!;
+  return {
+    ...updated,
+    bot: updated,
+    bots: listBots(),
+    switch_status: switchStatus,
+    handover_summary: handoverSummary,
+    handover_message: handoverMessage,
+  };
 }
 
-export function deleteBot(id: number): void {
+export function finalizePendingBotApiSwitch(
+  botId: number,
+  chatId?: number | null,
+): { applied: boolean; bot: Bot | null; handover_summary: string; handover_message: ChatMessage | null } {
   const db = getDb();
-  db.prepare('DELETE FROM bots WHERE id = ?').run(id);
+  const bot = listBots().find((b) => b.id === botId) ?? null;
+  if (!bot || !bot.has_pending_switch) {
+    return { applied: false, bot, handover_summary: '', handover_message: null };
+  }
+  const fromLabel = describeRoute(bot.provider_id, bot.model_override);
+  const nextProv = bot.pending_provider_id ?? null;
+  const nextModel = String(bot.pending_model_override ?? '').trim();
+  const toLabel = describeRoute(nextProv, nextModel);
+
+  db.prepare(
+    `UPDATE bots
+     SET provider_id = ?, model_override = ?,
+         pending_provider_id = NULL, pending_model_override = NULL, has_pending_switch = 0
+     WHERE id = ?`,
+  ).run(nextProv, nextModel, botId);
+
+  let handoverSummary = '';
+  let handoverMessage: ChatMessage | null = null;
+  if (chatId) {
+    handoverSummary = buildHandoverSummary(chatId, fromLabel, toLabel);
+    if (handoverSummary) {
+      const prevChat = getChatById(chatId);
+      const mergedRolling = prevChat?.rolling_summary
+        ? `${prevChat.rolling_summary}\n\n${handoverSummary}`.slice(-3800)
+        : handoverSummary.slice(-3800);
+      db.prepare(
+        "UPDATE chats SET handover_summary = ?, rolling_summary = ?, last_handover_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+      ).run(handoverSummary, mergedRolling, chatId);
+      handoverMessage = insertMessage({
+        chat_id: chatId,
+        role: 'assistant',
+        sender_bot_id: botId,
+        sender_bot_name: bot.name,
+        content: handoverSummary,
+        model_trace: `Deferred Mid-Task Handover · ${toLabel}`,
+      });
+    }
+  }
+  return {
+    applied: true,
+    bot: listBots().find((b) => b.id === botId) ?? null,
+    handover_summary: handoverSummary,
+    handover_message: handoverMessage,
+  };
+}
+
+export function deleteBot(id: number): {
+  deletedBotId: number;
+  erasedMessages: number;
+  erasedMemories: number;
+} {
+  const db = getDb();
+  const erasedMessages = Number(
+    (
+      db
+        .prepare('SELECT COUNT(*) as c FROM messages WHERE chat_id IN (SELECT id FROM chats WHERE bot_id = ?) OR sender_bot_id = ?')
+        .get(id, id) as { c: number }
+    ).c,
+  );
+  const erasedMemories = Number(
+    (db.prepare('SELECT COUNT(*) as c FROM memories WHERE bot_id = ?').get(id) as { c: number }).c,
+  );
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare('DELETE FROM memories WHERE bot_id = ?').run(id);
+    db.prepare('DELETE FROM agent_metrics WHERE bot_id = ?').run(id);
+    db.prepare('DELETE FROM messages WHERE chat_id IN (SELECT id FROM chats WHERE bot_id = ?) OR sender_bot_id = ?').run(id, id);
+    db.prepare('DELETE FROM active_tasks WHERE bot_id = ?').run(id);
+    db.prepare('DELETE FROM jobs WHERE bot_id = ?').run(id);
+    db.prepare('DELETE FROM chats WHERE bot_id = ?').run(id);
+    db.prepare('DELETE FROM bots WHERE id = ?').run(id);
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+  return { deletedBotId: id, erasedMessages, erasedMemories };
 }
 
 // --- Chats & Messages ---
@@ -1009,18 +1917,28 @@ function mapChat(r: Record<string, unknown>): ChatThread {
     project_id: Number(r.project_id),
     title: String(r.title),
     rolling_summary: String(r.rolling_summary ?? ''),
+    handover_summary: String(r.handover_summary ?? ''),
+    last_handover_at: r.last_handover_at ? String(r.last_handover_at) : null,
     compacted_count: Number(r.compacted_count ?? 0),
     updated_at: String(r.updated_at),
     created_at: String(r.created_at),
   };
 }
 
-export function listMessages(chatId: number): ChatMessage[] {
-  const db = getDb();
-  const rows = db
-    .prepare('SELECT * FROM messages WHERE chat_id = ? ORDER BY id ASC')
-    .all(chatId) as Record<string, unknown>[];
-  return rows.map((r) => ({
+function mapMessageRow(r: Record<string, unknown>): ChatMessage {
+  let activeTools: string[] = [];
+  try {
+    const parsed = JSON.parse(String(r.active_tools_json ?? '[]'));
+    if (Array.isArray(parsed)) {
+      activeTools = parsed.map((t) => String(t)).filter(Boolean);
+    }
+  } catch {
+    activeTools = [];
+  }
+  const tierRaw = String(r.selected_tier ?? '');
+  const selectedTier: ChatMessage['selected_tier'] =
+    tierRaw === 'trivial' || tierRaw === 'standard' || tierRaw === 'deep' ? tierRaw : '';
+  return {
     id: Number(r.id),
     chat_id: Number(r.chat_id),
     role: r.role === 'user' ? 'user' : 'assistant',
@@ -1030,8 +1948,206 @@ export function listMessages(chatId: number): ChatMessage[] {
     tools_used: JSON.parse(String(r.tools_used_json ?? '[]')) as ToolExecutionRecord[],
     attachments: JSON.parse(String(r.attachments_json ?? '[]')) as { name: string; mimeType: string; size: number }[],
     model_trace: String(r.model_trace ?? ''),
+    selected_tier: selectedTier,
+    active_tools: activeTools,
+    routed_model: String(r.routed_model ?? ''),
     created_at: String(r.created_at),
-  }));
+  };
+}
+
+export function listMessages(chatId: number): ChatMessage[] {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT * FROM messages WHERE chat_id = ? ORDER BY id ASC')
+    .all(chatId) as Record<string, unknown>[];
+  return rows.map(mapMessageRow);
+}
+
+function parseServerDelegationResult(rawResult: string): { replyText: string; modelTrace: string } {
+  const text = String(rawResult ?? '').trim();
+  const match = text.match(/^\[Response from @[^\]]+?\s+via\s+([^\]]+)\]:\s*\n?([\s\S]*)$/i);
+  if (match) {
+    return {
+      modelTrace: match[1].trim(),
+      replyText: match[2].trim(),
+    };
+  }
+  return {
+    modelTrace: '',
+    replyText: text,
+  };
+}
+
+export function serializeTranscriptMessages(
+  messages: ChatMessage[],
+  activeBotId?: number | null,
+): ChatMessage[] {
+  const db = getDb();
+  const botRoles = new Map<number, string>();
+  try {
+    const botRows = db.prepare('SELECT id, role_tier FROM bots').all() as { id: number; role_tier: string }[];
+    for (const r of botRows) {
+      botRoles.set(Number(r.id), String(r.role_tier || 'Specialist'));
+    }
+  } catch {
+    // non-fatal
+  }
+
+  return messages.map((m) => {
+    const isTeamTurn =
+      m.role === 'assistant' &&
+      (/^team\s*work\b/i.test(m.model_trace || '') ||
+        (activeBotId != null && m.sender_bot_id !== null && m.sender_bot_id !== activeBotId));
+
+    const deferredTools: ToolExecutionRecord[] = (m.tools_used || []).map((t) => {
+      if (t.tool === 'delegate_to_bot') {
+        return {
+          tool: t.tool,
+          args: { bot_name: String(t.args?.bot_name ?? '') },
+          result: '',
+          status: t.status,
+          duration_ms: t.duration_ms,
+          deferred: true,
+        };
+      }
+      if (isTeamTurn) {
+        return {
+          tool: t.tool,
+          args: {},
+          result: '',
+          status: t.status,
+          duration_ms: t.duration_ms,
+          deferred: true,
+        };
+      }
+      return t;
+    });
+
+    if (!isTeamTurn) {
+      return {
+        ...m,
+        tools_used: deferredTools,
+      };
+    }
+
+    const turnMatch = (m.model_trace || '').match(/Turn\s+(\d+)\/(\d+)/i);
+    const helperMatch = (m.model_trace || '').match(/Helper:\s*([^·]+)/i);
+    const firstDelegate = (m.tools_used || []).find((t) => t.tool === 'delegate_to_bot');
+
+    return {
+      ...m,
+      content: '',
+      content_deferred: true,
+      team_turn_summary: {
+        turn: turnMatch ? Number(turnMatch[1]) : undefined,
+        max_turns: turnMatch ? Number(turnMatch[2]) : undefined,
+        role_tier: m.sender_bot_id ? botRoles.get(m.sender_bot_id) ?? 'Specialist' : 'Specialist',
+        delegated_to_bot_name: firstDelegate ? String(firstDelegate.args?.bot_name ?? '').trim() || null : null,
+        helper_bot_name: helperMatch ? helperMatch[1].trim() : null,
+      },
+      tools_used: deferredTools,
+    };
+  });
+}
+
+export function getMessageTraceDetails(
+  messageId: number,
+  peerBotName?: string | null,
+): MessageTraceDetails | null {
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(Number(messageId)) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) return null;
+
+  const message: ChatMessage = {
+    ...mapMessageRow(row),
+    content_deferred: false,
+  };
+
+  // Look up matching Team Work run context if this message belongs to a cross-bot team session
+  let teamWorkContext: MessageTraceDetails['teamWorkContext'] = null;
+  const runRows = db
+    .prepare('SELECT * FROM team_work_runs WHERE chat_id = ? ORDER BY id DESC')
+    .all(message.chat_id) as Record<string, unknown>[];
+
+  for (const rawRun of runRows) {
+    const mapped = mapTeamWorkRunRow(rawRun);
+    const turns = Array.isArray(mapped.turns) ? mapped.turns : [];
+    const idx = turns.findIndex((t) => Number(t.message_id ?? 0) === message.id);
+    if (idx >= 0) {
+      const curr = turns[idx];
+      const mapHandoff = (entry: Record<string, unknown> | undefined): CrossBotTurnHandoff | null => {
+        if (!entry) return null;
+        return {
+          turn: Number(entry.turn ?? 0),
+          max_turns: Number(entry.max_turns ?? mapped.max_turns),
+          speaker_bot_id: Number(entry.speaker_bot_id ?? 0),
+          speaker_bot_name: String(entry.speaker_bot_name ?? 'Agent'),
+          role_tier: String(entry.role_tier ?? 'Specialist'),
+          delegated_to_bot_name: entry.delegated_to_bot_name ? String(entry.delegated_to_bot_name) : null,
+          helper_bot_name: entry.helper_bot_name ? String(entry.helper_bot_name) : null,
+          created_at: String(entry.created_at ?? ''),
+        };
+      };
+      teamWorkContext = {
+        runId: mapped.id,
+        goal: mapped.goal,
+        status: mapped.status,
+        turn: Number(curr.turn ?? idx + 1),
+        maxTurns: Number(curr.max_turns ?? mapped.max_turns),
+        roleTier: String(curr.role_tier ?? 'Specialist'),
+        delegatedToBotName: curr.delegated_to_bot_name ? String(curr.delegated_to_bot_name) : null,
+        helperBotId: curr.helper_bot_id != null ? Number(curr.helper_bot_id) : null,
+        helperBotName: curr.helper_bot_name ? String(curr.helper_bot_name) : null,
+        previousTurn: idx > 0 ? mapHandoff(turns[idx - 1]) : null,
+        nextTurn: idx + 1 < turns.length ? mapHandoff(turns[idx + 1]) : null,
+      };
+      break;
+    }
+  }
+
+  const normalizedPeer = String(peerBotName ?? '').trim().toLowerCase();
+  const sourceMessages = normalizedPeer ? listMessages(message.chat_id) : [message];
+  const peerExchanges: MessageTraceDetails['peerExchanges'] = [];
+
+  for (const m of sourceMessages) {
+    if (m.role !== 'assistant') continue;
+    if (normalizedPeer) {
+      const sameSender =
+        (message.sender_bot_id != null && m.sender_bot_id === message.sender_bot_id) ||
+        (message.sender_bot_name &&
+          m.sender_bot_name &&
+          message.sender_bot_name.toLowerCase() === m.sender_bot_name.toLowerCase());
+      if (!sameSender) continue;
+    }
+
+    for (const tool of m.tools_used || []) {
+      if (tool.tool !== 'delegate_to_bot') continue;
+      const targetName = String(tool.args?.bot_name ?? '').trim();
+      if (!targetName) continue;
+      if (normalizedPeer && targetName.toLowerCase() !== normalizedPeer) continue;
+      const parsed = parseServerDelegationResult(tool.result);
+      peerExchanges.push({
+        messageId: m.id,
+        createdAt: m.created_at,
+        senderBotId: m.sender_bot_id,
+        senderBotName: m.sender_bot_name || message.sender_bot_name || 'Agent',
+        peerBotName: targetName,
+        taskText: String(tool.args?.task ?? '').trim(),
+        replyText: parsed.replyText,
+        peerModelTrace: parsed.modelTrace,
+        status: tool.status,
+        durationMs: tool.duration_ms,
+      });
+    }
+  }
+
+  return {
+    message,
+    teamWorkContext,
+    peerExchanges,
+  };
 }
 
 export function insertMessage(input: {
@@ -1043,12 +2159,26 @@ export function insertMessage(input: {
   tools_used?: ToolExecutionRecord[];
   attachments?: { name: string; mimeType: string; size: number }[];
   model_trace?: string;
+  selected_tier?: 'trivial' | 'standard' | 'deep' | '';
+  active_tools?: string[];
+  routed_model?: string;
 }): ChatMessage {
   const db = getDb();
+  const cleanTier =
+    input.selected_tier === 'trivial' || input.selected_tier === 'standard' || input.selected_tier === 'deep'
+      ? input.selected_tier
+      : '';
+  const cleanActiveTools = Array.isArray(input.active_tools)
+    ? input.active_tools.map((t) => String(t).trim()).filter(Boolean)
+    : [];
+  const cleanRoutedModel = String(input.routed_model ?? '').trim();
   const info = db
     .prepare(
-      `INSERT INTO messages (chat_id, role, sender_bot_id, sender_bot_name, content, tools_used_json, attachments_json, model_trace)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO messages (
+         chat_id, role, sender_bot_id, sender_bot_name, content,
+         tools_used_json, attachments_json, model_trace,
+         selected_tier, active_tools_json, routed_model
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.chat_id,
@@ -1059,6 +2189,9 @@ export function insertMessage(input: {
       JSON.stringify(input.tools_used ?? []),
       JSON.stringify(input.attachments ?? []),
       input.model_trace ?? '',
+      cleanTier,
+      JSON.stringify(cleanActiveTools),
+      cleanRoutedModel,
     );
   db.prepare(`UPDATE chats SET updated_at = datetime('now') WHERE id = ?`).run(input.chat_id);
   if (input.role === 'user') {
@@ -1073,18 +2206,7 @@ export function insertMessage(input: {
     string,
     unknown
   >;
-  return {
-    id: Number(inserted.id),
-    chat_id: Number(inserted.chat_id),
-    role: inserted.role === 'user' ? 'user' : 'assistant',
-    sender_bot_id: inserted.sender_bot_id ? Number(inserted.sender_bot_id) : null,
-    sender_bot_name: inserted.sender_bot_name ? String(inserted.sender_bot_name) : null,
-    content: String(inserted.content),
-    tools_used: JSON.parse(String(inserted.tools_used_json ?? '[]')),
-    attachments: JSON.parse(String(inserted.attachments_json ?? '[]')),
-    model_trace: String(inserted.model_trace ?? ''),
-    created_at: String(inserted.created_at),
-  };
+  return mapMessageRow(inserted);
 }
 
 export function updateChatSummary(chatId: number, summary: string, compactedCount: number): void {
@@ -1112,9 +2234,24 @@ export function addMemory(fact: string, category = 'general', projectId: number 
   return mapMemory(row);
 }
 
-export function listMemories(limit = 50): MemoryItem[] {
+export function listMemories(limit = 50, projectId?: number | null): MemoryItem[] {
   const db = getDb();
-  const rows = db.prepare('SELECT * FROM memories ORDER BY id DESC LIMIT ?').all(limit) as Record<string, unknown>[];
+  const baseSql = `SELECT m.*, COALESCE(p.name, 'Global (Unassigned)') AS project_name, COALESCE(p.folder_name, '(global)') AS folder_name
+     FROM memories m
+     LEFT JOIN projects p ON p.id = m.project_id`;
+  if (projectId === 0) {
+    const rows = db
+      .prepare(`${baseSql} WHERE m.project_id IS NULL ORDER BY m.id DESC LIMIT ?`)
+      .all(limit) as Record<string, unknown>[];
+    return rows.map(mapMemory);
+  }
+  if (typeof projectId === 'number' && projectId > 0) {
+    const rows = db
+      .prepare(`${baseSql} WHERE m.project_id = ? ORDER BY m.id DESC LIMIT ?`)
+      .all(projectId, limit) as Record<string, unknown>[];
+    return rows.map(mapMemory);
+  }
+  const rows = db.prepare(`${baseSql} ORDER BY m.id DESC LIMIT ?`).all(limit) as Record<string, unknown>[];
   return rows.map(mapMemory);
 }
 
@@ -1123,7 +2260,95 @@ export function countMemories(): number {
   return (db.prepare('SELECT COUNT(*) as c FROM memories').get() as { c: number }).c;
 }
 
-export function searchMemoriesFts(query: string, limit = 8): MemoryItem[] {
+export function getMemoryFtsDistribution(): MemoryDistributionSummary {
+  const db = getDb();
+  const projects = listProjects();
+  const indexedRows = db
+    .prepare(
+      `SELECT
+         m.project_id AS project_id,
+         COUNT(m.id) AS entry_count,
+         COALESCE(SUM(LENGTH(m.fact)), 0) AS indexed_chars,
+         COUNT(DISTINCT m.category) AS category_count
+       FROM memories_fts f
+       JOIN memories m ON m.id = f.rowid
+       GROUP BY m.project_id`,
+    )
+    .all() as Array<{
+    project_id: number | null;
+    entry_count: number;
+    indexed_chars: number;
+    category_count: number;
+  }>;
+
+  const statsByProject = new Map<number | null, { entry_count: number; indexed_chars: number; category_count: number }>();
+  let totalIndexed = 0;
+  for (const row of indexedRows) {
+    const pid = row.project_id !== null && row.project_id !== undefined ? Number(row.project_id) : null;
+    const count = Number(row.entry_count ?? 0);
+    totalIndexed += count;
+    const prev = statsByProject.get(pid);
+    if (prev) {
+      prev.entry_count += count;
+      prev.indexed_chars += Number(row.indexed_chars ?? 0);
+      prev.category_count += Number(row.category_count ?? 0);
+    } else {
+      statsByProject.set(pid, {
+        entry_count: count,
+        indexed_chars: Number(row.indexed_chars ?? 0),
+        category_count: Number(row.category_count ?? 0),
+      });
+    }
+  }
+
+  const buckets: MemoryProjectDistributionItem[] = [];
+  const seenProjectIds = new Set<number>();
+  for (const proj of projects) {
+    seenProjectIds.add(proj.id);
+    const stat = statsByProject.get(proj.id) ?? { entry_count: 0, indexed_chars: 0, category_count: 0 };
+    buckets.push({
+      project_id: proj.id,
+      project_name: proj.name,
+      folder_name: proj.folder_name,
+      entry_count: stat.entry_count,
+      indexed_chars: stat.indexed_chars,
+      category_count: stat.category_count,
+      share_pct: totalIndexed > 0 ? Math.round((stat.entry_count / totalIndexed) * 1000) / 10 : 0,
+    });
+  }
+
+  let globalCount = 0;
+  let globalChars = 0;
+  let globalCats = 0;
+  for (const [pid, stat] of statsByProject.entries()) {
+    if (pid === null || !seenProjectIds.has(pid)) {
+      globalCount += stat.entry_count;
+      globalChars += stat.indexed_chars;
+      globalCats += stat.category_count;
+    }
+  }
+  if (globalCount > 0) {
+    buckets.push({
+      project_id: null,
+      project_name: 'Global (Unassigned)',
+      folder_name: '(global)',
+      entry_count: globalCount,
+      indexed_chars: globalChars,
+      category_count: globalCats,
+      share_pct: totalIndexed > 0 ? Math.round((globalCount / totalIndexed) * 1000) / 10 : 0,
+    });
+  }
+
+  buckets.sort((a, b) => b.entry_count - a.entry_count || a.folder_name.localeCompare(b.folder_name));
+
+  return {
+    total_indexed: totalIndexed,
+    folder_count: buckets.length,
+    buckets,
+  };
+}
+
+export function searchMemoriesFts(query: string, limit = 8, projectId?: number | null): MemoryItem[] {
   const db = getDb();
   const tokens = query
     .trim()
@@ -1132,22 +2357,32 @@ export function searchMemoriesFts(query: string, limit = 8): MemoryItem[] {
     .filter((t) => t.length >= 2)
     .slice(0, 8);
   if (tokens.length === 0) {
-    return listMemories(limit);
+    return listMemories(limit, projectId);
   }
   const ftsQuery = tokens.map((t) => `"${t}"*`).join(' OR ');
   try {
+    const baseFtsSql = `SELECT m.*, COALESCE(p.name, 'Global (Unassigned)') AS project_name, COALESCE(p.folder_name, '(global)') AS folder_name
+       FROM memories_fts f
+       JOIN memories m ON m.id = f.rowid
+       LEFT JOIN projects p ON p.id = m.project_id`;
+    if (projectId === 0) {
+      const rows = db
+        .prepare(`${baseFtsSql} WHERE memories_fts MATCH ? AND m.project_id IS NULL ORDER BY bm25(memories_fts) ASC LIMIT ?`)
+        .all(ftsQuery, limit) as Record<string, unknown>[];
+      return rows.map(mapMemory);
+    }
+    if (typeof projectId === 'number' && projectId > 0) {
+      const rows = db
+        .prepare(`${baseFtsSql} WHERE memories_fts MATCH ? AND m.project_id = ? ORDER BY bm25(memories_fts) ASC LIMIT ?`)
+        .all(ftsQuery, projectId, limit) as Record<string, unknown>[];
+      return rows.map(mapMemory);
+    }
     const rows = db
-      .prepare(
-        `SELECT m.* FROM memories_fts f
-         JOIN memories m ON m.id = f.rowid
-         WHERE memories_fts MATCH ?
-         ORDER BY bm25(memories_fts) ASC
-         LIMIT ?`,
-      )
+      .prepare(`${baseFtsSql} WHERE memories_fts MATCH ? ORDER BY bm25(memories_fts) ASC LIMIT ?`)
       .all(ftsQuery, limit) as Record<string, unknown>[];
     return rows.map(mapMemory);
   } catch {
-    return listMemories(limit);
+    return listMemories(limit, projectId);
   }
 }
 
@@ -1160,6 +2395,8 @@ function mapMemory(r: Record<string, unknown>): MemoryItem {
   return {
     id: Number(r.id),
     project_id: r.project_id ? Number(r.project_id) : null,
+    project_name: r.project_name ? String(r.project_name) : undefined,
+    folder_name: r.folder_name ? String(r.folder_name) : undefined,
     bot_id: r.bot_id ? Number(r.bot_id) : null,
     fact: String(r.fact),
     category: String(r.category ?? 'general'),
@@ -1437,6 +2674,864 @@ export function finishActiveTask(
   return getActiveTask(taskId);
 }
 
+// --- App Launch Tracking, Saved Terminal History & Daily Previous-Launch Bullet Summaries ---
+function ensureCurrentAppBoot(db: DatabaseSync): { id: number; bootUid: string; bootDate: string; startedAt: string } {
+  if (currentBootState) return currentBootState;
+  const startedAt = new Date().toISOString();
+  const bootDate = startedAt.slice(0, 10);
+  const bootUid = `launch_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const info = db
+    .prepare('INSERT INTO app_boots (boot_uid, boot_date, started_at) VALUES (?, ?, ?)')
+    .run(bootUid, bootDate, startedAt);
+  currentBootState = {
+    id: Number(info.lastInsertRowid),
+    bootUid,
+    bootDate,
+    startedAt,
+  };
+  return currentBootState;
+}
+
+export function getCurrentAppBoot(): { id: number; bootUid: string; bootDate: string; startedAt: string } {
+  const db = getDb();
+  return ensureCurrentAppBoot(db);
+}
+
+/**
+ * Starts a fresh launch record (used on explicit fresh-launch transitions and automated tests).
+ */
+export function startFreshAppBoot(startedAtIso?: string): {
+  id: number;
+  bootUid: string;
+  bootDate: string;
+  startedAt: string;
+} {
+  const db = getDb();
+  const startedAt = startedAtIso ? new Date(startedAtIso).toISOString() : new Date().toISOString();
+  const bootDate = startedAt.slice(0, 10);
+  const bootUid = `launch_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const info = db
+    .prepare('INSERT INTO app_boots (boot_uid, boot_date, started_at) VALUES (?, ?, ?)')
+    .run(bootUid, bootDate, startedAt);
+  currentBootState = {
+    id: Number(info.lastInsertRowid),
+    bootUid,
+    bootDate,
+    startedAt,
+  };
+  return currentBootState;
+}
+
+export function insertTerminalHistoryEntry(input: {
+  id: string;
+  projectId: number;
+  terminalId: 1 | 2 | 3;
+  botName: string;
+  command: string;
+  cwd: string;
+  output: string;
+  error: string | null;
+  queuedMs: number;
+  durationMs: number;
+  finishedAt: string;
+  bootId?: number;
+}): void {
+  const db = getDb();
+  const boot = getCurrentAppBoot();
+  const effectiveBootId = input.bootId ?? boot.id;
+  const finishedAt = input.finishedAt || new Date().toISOString();
+  const dayKey = finishedAt.slice(0, 10);
+  const cleanOutput = String(input.output ?? '').replace(/\u0000/g, '').slice(0, 2000);
+  const cleanError = input.error ? String(input.error).replace(/\u0000/g, '').slice(0, 600) : null;
+
+  db.prepare(
+    `INSERT OR REPLACE INTO terminal_history (
+      id, project_id, boot_id, terminal_id, bot_name, command, cwd,
+      output_excerpt, error, queued_ms, duration_ms, finished_at, day_key
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    String(input.id).slice(0, 96),
+    Number(input.projectId),
+    Number(effectiveBootId),
+    input.terminalId,
+    String(input.botName || 'User').trim().slice(0, 64) || 'User',
+    String(input.command || '').trim().slice(0, 600),
+    String(input.cwd || '').slice(0, 260),
+    cleanOutput,
+    cleanError,
+    Math.max(0, Math.floor(Number(input.queuedMs) || 0)),
+    Math.max(0, Math.floor(Number(input.durationMs) || 0)),
+    finishedAt,
+    dayKey,
+  );
+}
+
+export function listTerminalHistory(
+  projectId: number,
+  opts?: { limit?: number; currentBootOnly?: boolean; bootId?: number },
+): TerminalHistoryEntry[] {
+  const db = getDb();
+  const boot = getCurrentAppBoot();
+  const limit = Math.max(1, Math.min(200, Math.floor(Number(opts?.limit ?? 40))));
+  let rows: Record<string, unknown>[];
+  if (opts?.bootId !== undefined) {
+    rows = db
+      .prepare(
+        `SELECT * FROM terminal_history
+         WHERE project_id = ? AND boot_id = ?
+         ORDER BY finished_at DESC, rowid DESC
+         LIMIT ?`,
+      )
+      .all(Number(projectId), Number(opts.bootId), limit) as Record<string, unknown>[];
+  } else if (opts?.currentBootOnly) {
+    rows = db
+      .prepare(
+        `SELECT * FROM terminal_history
+         WHERE project_id = ? AND boot_id = ?
+         ORDER BY finished_at DESC, rowid DESC
+         LIMIT ?`,
+      )
+      .all(Number(projectId), boot.id, limit) as Record<string, unknown>[];
+  } else {
+    rows = db
+      .prepare(
+        `SELECT * FROM terminal_history
+         WHERE project_id = ?
+         ORDER BY finished_at DESC, rowid DESC
+         LIMIT ?`,
+      )
+      .all(Number(projectId), limit) as Record<string, unknown>[];
+  }
+
+  return rows.map((r) => {
+    const rawTerm = Number(r.terminal_id ?? 1);
+    const terminalId = (rawTerm === 2 ? 2 : rawTerm === 3 ? 3 : 1) as 1 | 2 | 3;
+    const rowBootId = Number(r.boot_id ?? 0);
+    return {
+      id: String(r.id),
+      terminalId,
+      bootId: rowBootId,
+      isCurrentBoot: rowBootId === boot.id,
+      dayKey: String(r.day_key ?? ''),
+      cwd: String(r.cwd ?? ''),
+      botName: String(r.bot_name ?? 'User'),
+      command: String(r.command ?? ''),
+      output: String(r.output_excerpt ?? ''),
+      error: r.error ? String(r.error) : null,
+      queuedMs: Number(r.queued_ms ?? 0),
+      durationMs: Number(r.duration_ms ?? 0),
+      finishedAt: String(r.finished_at ?? ''),
+    };
+  });
+}
+
+export function countTerminalHistory(projectId: number, currentBootOnly = false): number {
+  const db = getDb();
+  if (currentBootOnly) {
+    const boot = getCurrentAppBoot();
+    const row = db
+      .prepare('SELECT COUNT(*) AS c FROM terminal_history WHERE project_id = ? AND boot_id = ?')
+      .get(Number(projectId), boot.id) as { c?: number } | undefined;
+    return Number(row?.c ?? 0);
+  }
+  const row = db
+    .prepare('SELECT COUNT(*) AS c FROM terminal_history WHERE project_id = ?')
+    .get(Number(projectId)) as { c?: number } | undefined;
+  return Number(row?.c ?? 0);
+}
+
+function mapTerminalBootSummary(r: Record<string, unknown>): TerminalBootSummary {
+  let bullets: string[] = [];
+  try {
+    const parsed = JSON.parse(String(r.bullets_json ?? '[]'));
+    if (Array.isArray(parsed)) {
+      bullets = parsed.map((b) => String(b)).filter(Boolean);
+    }
+  } catch {
+    bullets = [];
+  }
+  return {
+    id: Number(r.id),
+    projectId: Number(r.project_id),
+    bootId: Number(r.boot_id),
+    summaryDate: String(r.summary_date ?? ''),
+    bootStartedAt: String(r.boot_started_at ?? ''),
+    commandCount: Number(r.command_count ?? 0),
+    errorCount: Number(r.error_count ?? 0),
+    bullets,
+    summaryMarkdown: String(r.summary_markdown ?? ''),
+    createdAt: String(r.created_at ?? ''),
+  };
+}
+
+export function listTerminalBootSummaries(projectId: number, limit = 14): TerminalBootSummary[] {
+  const db = getDb();
+  const safeLimit = Math.max(1, Math.min(60, Math.floor(Number(limit) || 14)));
+  const rows = db
+    .prepare(
+      `SELECT * FROM terminal_boot_summaries
+       WHERE project_id = ?
+       ORDER BY summary_date DESC, boot_id DESC, id DESC
+       LIMIT ?`,
+    )
+    .all(Number(projectId), safeLimit) as Record<string, unknown>[];
+  return rows.map(mapTerminalBootSummary);
+}
+
+function buildBootSummaryBullets(
+  bootId: number,
+  bootStartedAt: string,
+  entries: Array<{
+    terminal_id: number;
+    bot_name: string;
+    command: string;
+    cwd: string;
+    output_excerpt: string;
+    error: string | null;
+  }>,
+): { bullets: string[]; summaryMarkdown: string; errorCount: number } {
+  const total = entries.length;
+  const errors = entries.filter((e) => Boolean(e.error));
+  const okCount = total - errors.length;
+
+  const terminalsUsed = Array.from(new Set(entries.map((e) => `T${e.terminal_id}`))).sort();
+  const botsUsed = Array.from(new Set(entries.map((e) => (e.bot_name || 'User').trim()).filter(Boolean))).slice(0, 6);
+  const stamp = bootStartedAt.slice(0, 16).replace('T', ' ');
+
+  const bullets: string[] = [
+    `Launch #${bootId} (${stamp} UTC): ${total} command${total === 1 ? '' : 's'} across ${terminalsUsed.join(', ')} (${okCount} ok${errors.length > 0 ? `, ${errors.length} failed` : ''}) by ${botsUsed.join(', ')}.`,
+  ];
+
+  // Grouped command frequency
+  const cmdCounts = new Map<string, number>();
+  const touchedPaths = new Set<string>();
+  const highlights: string[] = [];
+
+  for (const e of entries) {
+    const cleanCmd = String(e.command || '').replace(/\s+/g, ' ').trim();
+    if (cleanCmd) {
+      cmdCounts.set(cleanCmd, (cmdCounts.get(cleanCmd) ?? 0) + 1);
+      const parts = cleanCmd.split(' ');
+      const verb = (parts[0] || '').toLowerCase();
+      if (['cd', 'mkdir', 'cat', 'head', 'tail', 'wc', 'ls'].includes(verb) && parts[1]) {
+        touchedPaths.add(parts[1].slice(0, 64));
+      }
+      if (verb === 'grep' && parts[2]) {
+        touchedPaths.add(parts[2].slice(0, 64));
+      }
+    }
+    if (e.cwd) {
+      touchedPaths.add(`/${e.cwd.replace(/^\/+/, '')}`);
+    }
+    if (!e.error && e.output_excerpt && highlights.length < 3) {
+      const firstLine = e.output_excerpt
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => l.length > 0 && !l.startsWith('Slept '));
+      if (firstLine) {
+        const snippet = firstLine.length > 105 ? `${firstLine.slice(0, 102)}...` : firstLine;
+        const entryLine = `\`${cleanCmd.slice(0, 40)}\` -> ${snippet}`;
+        if (!highlights.includes(entryLine)) {
+          highlights.push(entryLine);
+        }
+      }
+    }
+  }
+
+  const topCommands = Array.from(cmdCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([cmd, count]) => (count > 1 ? `${cmd} (${count}x)` : cmd));
+  if (topCommands.length > 0) {
+    bullets.push(`Commands executed: ${topCommands.join('; ')}.`);
+  }
+
+  const pathList = Array.from(touchedPaths).slice(0, 6);
+  if (pathList.length > 0) {
+    bullets.push(`Workspace paths touched: ${pathList.join(', ')}.`);
+  }
+
+  if (highlights.length > 0) {
+    bullets.push(`Key outputs: ${highlights.slice(0, 2).join(' | ')}.`);
+  }
+
+  if (errors.length > 0) {
+    const uniqueErrs = Array.from(
+      new Set(
+        errors.map((e) => {
+          const msg = String(e.error || '').replace(/\s+/g, ' ').trim();
+          return `${e.command.slice(0, 36)} (${msg.slice(0, 90)})`;
+        }),
+      ),
+    ).slice(0, 2);
+    bullets.push(`Errors encountered: ${uniqueErrs.join('; ')}.`);
+  }
+
+  const summaryMarkdown = [
+    `Previous Launch #${bootId} Terminal Summary (${stamp} UTC):`,
+    ...bullets.map((b) => `- ${b}`),
+  ].join('\n');
+
+  return { bullets, summaryMarkdown, errorCount: errors.length };
+}
+
+/**
+ * Summarizes unsummarized previous app launch(es) into concise bullet points and stores them
+ * in terminal_boot_summaries + FTS5 memories so APIs never confuse prior launch logs with live state.
+ */
+export function summarizePreviousBootHistory(opts?: {
+  projectId?: number;
+  summaryDate?: string;
+}): { created: TerminalBootSummary[]; skipped: number } {
+  const db = getDb();
+  const currentBoot = getCurrentAppBoot();
+  const summaryDate = (opts?.summaryDate || todayUtc()).slice(0, 10);
+
+  const projectIds: number[] =
+    opts?.projectId !== undefined
+      ? [Number(opts.projectId)]
+      : (db.prepare('SELECT id FROM projects ORDER BY id ASC').all() as { id: number }[]).map((r) => Number(r.id));
+
+  const created: TerminalBootSummary[] = [];
+  let skipped = 0;
+
+  for (const pid of projectIds) {
+    // Find distinct previous launches (boot_id < currentBoot.id) that have terminal history for this project
+    const prevBoots = db
+      .prepare(
+        `SELECT DISTINCT h.boot_id, COALESCE(b.started_at, MIN(h.finished_at)) AS boot_started_at
+         FROM terminal_history h
+         LEFT JOIN app_boots b ON b.id = h.boot_id
+         WHERE h.project_id = ? AND h.boot_id < ?
+         GROUP BY h.boot_id
+         ORDER BY h.boot_id DESC
+         LIMIT 7`,
+      )
+      .all(pid, currentBoot.id) as Array<{ boot_id: number; boot_started_at: string }>;
+
+    for (const pb of prevBoots) {
+      const prevBootId = Number(pb.boot_id);
+      const alreadyExists = db
+        .prepare('SELECT id FROM terminal_boot_summaries WHERE project_id = ? AND boot_id = ? LIMIT 1')
+        .get(pid, prevBootId) as { id?: number } | undefined;
+      if (alreadyExists) {
+        skipped += 1;
+        continue;
+      }
+
+      const entries = db
+        .prepare(
+          `SELECT terminal_id, bot_name, command, cwd, output_excerpt, error
+           FROM terminal_history
+           WHERE project_id = ? AND boot_id = ?
+           ORDER BY finished_at ASC, rowid ASC`,
+        )
+        .all(pid, prevBootId) as Array<{
+          terminal_id: number;
+          bot_name: string;
+          command: string;
+          cwd: string;
+          output_excerpt: string;
+          error: string | null;
+        }>;
+      if (entries.length === 0) continue;
+
+      const bootStartedAt = String(pb.boot_started_at || new Date().toISOString());
+      const built = buildBootSummaryBullets(prevBootId, bootStartedAt, entries);
+
+      const info = db
+        .prepare(
+          `INSERT OR IGNORE INTO terminal_boot_summaries (
+            project_id, boot_id, summary_date, boot_started_at,
+            command_count, error_count, bullets_json, summary_markdown
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          pid,
+          prevBootId,
+          summaryDate,
+          bootStartedAt,
+          entries.length,
+          built.errorCount,
+          JSON.stringify(built.bullets),
+          built.summaryMarkdown,
+        );
+
+      if (Number(info.changes ?? 0) > 0) {
+        const row = db
+          .prepare('SELECT * FROM terminal_boot_summaries WHERE id = ?')
+          .get(Number(info.lastInsertRowid)) as Record<string, unknown> | undefined;
+        if (row) {
+          created.push(mapTerminalBootSummary(row));
+        }
+        // Mirror once into FTS5 semantic memory so bots searching memory also get crisp bullet points
+        const memPrefix = `[Previous Launch #${prevBootId} Terminal Summary · ${summaryDate}]`;
+        const memExists = db
+          .prepare("SELECT id FROM memories WHERE project_id = ? AND category = 'terminal_launch_summary' AND fact LIKE ? LIMIT 1")
+          .get(pid, `${memPrefix}%`) as { id?: number } | undefined;
+        if (!memExists) {
+          const memFact = `${memPrefix}\n${built.bullets.map((b) => `- ${b}`).join('\n')}`.slice(0, 1180);
+          db.prepare('INSERT INTO memories (project_id, bot_id, fact, category) VALUES (?, NULL, ?, ?)').run(
+            pid,
+            memFact,
+            'terminal_launch_summary',
+          );
+        }
+      }
+    }
+  }
+
+  return { created, skipped };
+}
+
+/**
+ * Runs once on every fresh app launch and automatically once per UTC calendar day
+ * to summarize previous app launch terminal history into bullet points.
+ */
+export function runDailyTerminalSummarySweep(summaryDate?: string): {
+  ran: boolean;
+  summaryDate: string;
+  createdCount: number;
+} {
+  const db = getDb();
+  const targetDate = (summaryDate || todayUtc()).slice(0, 10);
+  const res = summarizePreviousBootHistory({ summaryDate: targetDate });
+  db.prepare(
+    `INSERT INTO settings (key, value) VALUES ('last_terminal_summary_date', ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+  ).run(targetDate);
+  return {
+    ran: true,
+    summaryDate: targetDate,
+    createdCount: res.created.length,
+  };
+}
+
+export function pruneOldTerminalHistory(
+  projectId: number,
+  options: {
+    olderThanDays?: number | null;
+    previousBootsOnly?: boolean;
+    includeSummaries?: boolean;
+    clearAll?: boolean;
+  } = {},
+): { deletedHistory: number; deletedSummaries: number } {
+  const db = getDb();
+  const currentBoot = ensureCurrentAppBoot(db);
+  let deletedHistory = 0;
+  let deletedSummaries = 0;
+
+  if (options.clearAll) {
+    const res = db.prepare('DELETE FROM terminal_history WHERE project_id = ?').run(projectId);
+    deletedHistory = Number(res.changes ?? 0);
+    if (options.includeSummaries) {
+      const sRes = db.prepare('DELETE FROM terminal_boot_summaries WHERE project_id = ?').run(projectId);
+      deletedSummaries = Number(sRes.changes ?? 0);
+      db.prepare("DELETE FROM memories WHERE project_id = ? AND category = 'terminal_launch_summary'").run(projectId);
+    }
+    return { deletedHistory, deletedSummaries };
+  }
+
+  if (options.previousBootsOnly) {
+    const res = db
+      .prepare('DELETE FROM terminal_history WHERE project_id = ? AND boot_id < ?')
+      .run(projectId, currentBoot.id);
+    deletedHistory = Number(res.changes ?? 0);
+    if (options.includeSummaries) {
+      const sRes = db
+        .prepare('DELETE FROM terminal_boot_summaries WHERE project_id = ? AND boot_id < ?')
+        .run(projectId, currentBoot.id);
+      deletedSummaries = Number(sRes.changes ?? 0);
+    }
+    return { deletedHistory, deletedSummaries };
+  }
+
+  const days = Math.max(0, Number(options.olderThanDays ?? 7));
+  const cutoffIso = new Date(Date.now() - days * 86_400_000).toISOString();
+  const res = db
+    .prepare('DELETE FROM terminal_history WHERE project_id = ? AND finished_at < ?')
+    .run(projectId, cutoffIso);
+  deletedHistory = Number(res.changes ?? 0);
+  if (options.includeSummaries) {
+    const cutoffDay = cutoffIso.slice(0, 10);
+    const sRes = db
+      .prepare('DELETE FROM terminal_boot_summaries WHERE project_id = ? AND summary_date < ?')
+      .run(projectId, cutoffDay);
+    deletedSummaries = Number(sRes.changes ?? 0);
+  }
+  return { deletedHistory, deletedSummaries };
+}
+
+// --- Search History (Record, List, Delete Old) ---
+function mapSearchHistoryRow(row: Record<string, unknown>): SearchHistoryEntry {
+  return {
+    id: Number(row.id),
+    project_id: row.project_id === null || row.project_id === undefined ? null : Number(row.project_id),
+    scope: String(row.scope || 'memory'),
+    query: String(row.query || ''),
+    result_count: Number(row.result_count ?? 0),
+    created_at: String(row.created_at || ''),
+  };
+}
+
+export function recordSearchHistory(
+  scope: string,
+  query: string,
+  options: { projectId?: number | null; resultCount?: number; createdAt?: string } = {},
+): SearchHistoryEntry | null {
+  const cleanQuery = String(query || '').trim().slice(0, 240);
+  if (!cleanQuery) return null;
+  const cleanScope = String(scope || 'memory').trim().toLowerCase().slice(0, 32) || 'memory';
+  const db = getDb();
+  const pid =
+    options.projectId !== undefined && options.projectId !== null && Number.isFinite(Number(options.projectId)) && Number(options.projectId) > 0
+      ? Number(options.projectId)
+      : null;
+  const createdAt = options.createdAt ? String(options.createdAt) : new Date().toISOString();
+
+  // Deduplicate immediate consecutive identical search within same scope/project
+  const latest = db
+    .prepare(
+      `SELECT id, query, scope, project_id FROM search_history
+       WHERE scope = ? AND COALESCE(project_id, 0) = COALESCE(?, 0)
+       ORDER BY id DESC LIMIT 1`,
+    )
+    .get(cleanScope, pid) as { id: number; query: string } | undefined;
+
+  if (latest && latest.query.toLowerCase() === cleanQuery.toLowerCase() && !options.createdAt) {
+    db.prepare('UPDATE search_history SET result_count = ?, created_at = ? WHERE id = ?').run(
+      Math.max(0, Math.floor(Number(options.resultCount ?? 0))),
+      createdAt,
+      latest.id,
+    );
+    const updated = db.prepare('SELECT * FROM search_history WHERE id = ?').get(latest.id) as Record<string, unknown>;
+    return mapSearchHistoryRow(updated);
+  }
+
+  const info = db
+    .prepare('INSERT INTO search_history (project_id, scope, query, result_count, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run(pid, cleanScope, cleanQuery, Math.max(0, Math.floor(Number(options.resultCount ?? 0))), createdAt);
+  const row = db
+    .prepare('SELECT * FROM search_history WHERE id = ?')
+    .get(Number(info.lastInsertRowid)) as Record<string, unknown>;
+  return mapSearchHistoryRow(row);
+}
+
+export function listSearchHistory(options: {
+  scope?: string | null;
+  projectId?: number | null;
+  limit?: number;
+} = {}): SearchHistoryEntry[] {
+  const db = getDb();
+  const limit = Math.max(1, Math.min(200, Math.floor(Number(options.limit ?? 60))));
+  const clauses: string[] = [];
+  const params: (string | number)[] = [];
+  if (options.scope && options.scope !== 'all') {
+    clauses.push('scope = ?');
+    params.push(String(options.scope).trim().toLowerCase());
+  }
+  if (options.projectId !== undefined && options.projectId !== null && Number(options.projectId) > 0) {
+    clauses.push('project_id = ?');
+    params.push(Number(options.projectId));
+  }
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const rows = db
+    .prepare(`SELECT * FROM search_history ${where} ORDER BY created_at DESC, id DESC LIMIT ?`)
+    .all(...params, limit) as Record<string, unknown>[];
+  return rows.map(mapSearchHistoryRow);
+}
+
+export function deleteSearchHistoryEntry(id: number): boolean {
+  const db = getDb();
+  const res = db.prepare('DELETE FROM search_history WHERE id = ?').run(id);
+  return Number(res.changes ?? 0) > 0;
+}
+
+export function pruneOldSearchHistory(options: {
+  olderThanDays?: number | null;
+  scope?: string | null;
+  projectId?: number | null;
+  clearAll?: boolean;
+} = {}): { deletedCount: number; remainingCount: number } {
+  const db = getDb();
+  const clauses: string[] = [];
+  const params: (string | number)[] = [];
+
+  if (options.scope && options.scope !== 'all') {
+    clauses.push('scope = ?');
+    params.push(String(options.scope).trim().toLowerCase());
+  }
+  if (options.projectId !== undefined && options.projectId !== null && Number(options.projectId) > 0) {
+    clauses.push('project_id = ?');
+    params.push(Number(options.projectId));
+  }
+  if (!options.clearAll) {
+    const days = Math.max(0, Number(options.olderThanDays ?? 7));
+    const cutoffIso = new Date(Date.now() - days * 86_400_000).toISOString();
+    clauses.push('created_at < ?');
+    params.push(cutoffIso);
+  }
+
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const res = db.prepare(`DELETE FROM search_history ${where}`).run(...params);
+  const remaining = Number((db.prepare('SELECT COUNT(*) as c FROM search_history').get() as { c: number }).c);
+  return {
+    deletedCount: Number(res.changes ?? 0),
+    remainingCount: remaining,
+  };
+}
+
+// --- Agent Telemetry & Efficiency Metrics ---
+export function recordAgentMetric(input: {
+  projectId: number;
+  botId?: number | null;
+  botName: string;
+  providerId?: number | null;
+  providerLabel?: string;
+  modelId?: string;
+  source?: 'chat' | 'bulk' | 'routine' | 'delegate';
+  latencyMs: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  tokensEstimated?: boolean;
+  toolsCount?: number;
+  status?: 'ok' | 'error';
+  createdAt?: string;
+}): AgentMetricRecord {
+  const db = getDb();
+  const promptTokens = Math.max(0, Math.floor(Number(input.promptTokens ?? 0)));
+  const completionTokens = Math.max(0, Math.floor(Number(input.completionTokens ?? 0)));
+  const computedTotal = Math.max(
+    promptTokens + completionTokens,
+    Math.floor(Number(input.totalTokens ?? promptTokens + completionTokens)),
+  );
+  const latencyMs = Math.max(0, Math.floor(Number(input.latencyMs ?? 0)));
+  const toolsCount = Math.max(0, Math.floor(Number(input.toolsCount ?? 0)));
+  const status: 'ok' | 'error' = input.status === 'error' ? 'error' : 'ok';
+  const source: 'chat' | 'bulk' | 'routine' | 'delegate' =
+    input.source === 'bulk' || input.source === 'routine' || input.source === 'delegate' ? input.source : 'chat';
+  const createdAt = input.createdAt && input.createdAt.trim() ? input.createdAt.trim() : new Date().toISOString();
+
+  const info = db
+    .prepare(
+      `INSERT INTO agent_metrics (
+        project_id, bot_id, bot_name, provider_id, provider_label, model_id,
+        source, latency_ms, prompt_tokens, completion_tokens, total_tokens,
+        tokens_estimated, tools_count, status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      Number(input.projectId),
+      input.botId ?? null,
+      String(input.botName || 'Agent').trim().slice(0, 80),
+      input.providerId ?? null,
+      String(input.providerLabel || '').trim().slice(0, 120),
+      String(input.modelId || '').trim().slice(0, 120),
+      source,
+      latencyMs,
+      promptTokens,
+      completionTokens,
+      computedTotal,
+      input.tokensEstimated ? 1 : 0,
+      toolsCount,
+      status,
+      createdAt,
+    );
+
+  const row = db
+    .prepare('SELECT * FROM agent_metrics WHERE id = ?')
+    .get(Number(info.lastInsertRowid)) as Record<string, unknown>;
+  return {
+    id: Number(row.id),
+    project_id: Number(row.project_id),
+    bot_id: row.bot_id !== null && row.bot_id !== undefined ? Number(row.bot_id) : null,
+    bot_name: String(row.bot_name),
+    provider_id: row.provider_id !== null && row.provider_id !== undefined ? Number(row.provider_id) : null,
+    provider_label: String(row.provider_label ?? ''),
+    model_id: String(row.model_id ?? ''),
+    source: (String(row.source) as 'chat' | 'bulk' | 'routine' | 'delegate') || 'chat',
+    latency_ms: Number(row.latency_ms ?? 0),
+    prompt_tokens: Number(row.prompt_tokens ?? 0),
+    completion_tokens: Number(row.completion_tokens ?? 0),
+    total_tokens: Number(row.total_tokens ?? 0),
+    tokens_estimated: Boolean(row.tokens_estimated),
+    tools_count: Number(row.tools_count ?? 0),
+    status: row.status === 'error' ? 'error' : 'ok',
+    created_at: String(row.created_at),
+  };
+}
+
+export function getProjectAgentMetrics(
+  projectId: number,
+  options: { days?: number | null; botId?: number | null } = {},
+): ProjectAgentMetricsSummary {
+  const db = getDb();
+  const project = getProjectById(projectId);
+  const projectName = project ? project.name : `Project #${projectId}`;
+  const days =
+    options.days !== undefined && options.days !== null && Number.isFinite(Number(options.days)) && Number(options.days) > 0
+      ? Math.max(1, Math.min(365, Math.floor(Number(options.days))))
+      : null;
+
+  const clauses = ['project_id = ?'];
+  const params: (string | number)[] = [Number(projectId)];
+  if (days !== null) {
+    const cutoffIso = new Date(Date.now() - days * 86_400_000).toISOString();
+    clauses.push('created_at >= ?');
+    params.push(cutoffIso);
+  }
+  if (options.botId !== undefined && options.botId !== null && Number.isFinite(Number(options.botId)) && Number(options.botId) > 0) {
+    clauses.push('bot_id = ?');
+    params.push(Number(options.botId));
+  }
+
+  const rows = db
+    .prepare(`SELECT * FROM agent_metrics WHERE ${clauses.join(' AND ')} ORDER BY created_at ASC, id ASC LIMIT 500`)
+    .all(...params) as Record<string, unknown>[];
+
+  const trends: AgentMetricsTrendPoint[] = rows.map((r, idx) => {
+    const createdAt = String(r.created_at ?? '');
+    const hhmm = createdAt.length >= 16 ? createdAt.slice(5, 16).replace('T', ' ') : `#${idx + 1}`;
+    return {
+      id: Number(r.id),
+      createdAt,
+      label: hhmm,
+      botId: r.bot_id !== null && r.bot_id !== undefined ? Number(r.bot_id) : null,
+      botName: String(r.bot_name ?? 'Agent'),
+      providerLabel: String(r.provider_label ?? ''),
+      modelId: String(r.model_id ?? ''),
+      source: (String(r.source) as 'chat' | 'bulk' | 'routine' | 'delegate') || 'chat',
+      latencyMs: Number(r.latency_ms ?? 0),
+      promptTokens: Number(r.prompt_tokens ?? 0),
+      completionTokens: Number(r.completion_tokens ?? 0),
+      totalTokens: Number(r.total_tokens ?? 0),
+      tokensEstimated: Boolean(r.tokens_estimated),
+      toolsCount: Number(r.tools_count ?? 0),
+      status: r.status === 'error' ? 'error' : 'ok',
+    };
+  });
+
+  const totalRuns = trends.length;
+  const okItems = trends.filter((t) => t.status === 'ok');
+  const errorCount = totalRuns - okItems.length;
+  const sortedLatencies = trends.map((t) => t.latencyMs).sort((a, b) => a - b);
+  const totalLatencyAll = trends.reduce((acc, t) => acc + t.latencyMs, 0);
+  const totalPromptTokens = trends.reduce((acc, t) => acc + t.promptTokens, 0);
+  const totalCompletionTokens = trends.reduce((acc, t) => acc + t.completionTokens, 0);
+  const totalTokens = trends.reduce((acc, t) => acc + t.totalTokens, 0);
+  const avgLatencyMs = totalRuns > 0 ? Math.round(totalLatencyAll / totalRuns) : 0;
+  const p95Idx = totalRuns > 0 ? Math.min(totalRuns - 1, Math.floor(totalRuns * 0.95)) : 0;
+  const p95LatencyMs = totalRuns > 0 ? sortedLatencies[p95Idx] : 0;
+  const okLatencySec = okItems.reduce((acc, t) => acc + Math.max(1, t.latencyMs), 0) / 1000;
+  const okCompletionTokens = okItems.reduce((acc, t) => acc + t.completionTokens, 0);
+  const tokensPerSec =
+    okItems.length > 0 && okLatencySec > 0 ? Math.round(((okCompletionTokens || totalTokens) / okLatencySec) * 10) / 10 : 0;
+
+  // Group by agent configuration (bot + model)
+  const grouped = new Map<string, AgentMetricsTrendPoint[]>();
+  for (const pt of trends) {
+    const key = `${pt.botId ?? 'unlinked'}::${pt.botName}::${pt.modelId || pt.providerLabel || 'default'}`;
+    const arr = grouped.get(key) ?? [];
+    arr.push(pt);
+    grouped.set(key, arr);
+  }
+
+  const byBotRaw: AgentConfigEfficiencyItem[] = [];
+  for (const [configKey, items] of grouped.entries()) {
+    const runs = items.length;
+    const okList = items.filter((i) => i.status === 'ok');
+    const errs = runs - okList.length;
+    const sumLat = items.reduce((a, b) => a + b.latencyMs, 0);
+    const minLat = items.reduce((a, b) => Math.min(a, b.latencyMs), items[0].latencyMs);
+    const maxLat = items.reduce((a, b) => Math.max(a, b.latencyMs), 0);
+    const sumPrompt = items.reduce((a, b) => a + b.promptTokens, 0);
+    const sumComp = items.reduce((a, b) => a + b.completionTokens, 0);
+    const sumTot = items.reduce((a, b) => a + b.totalTokens, 0);
+    const sumTools = items.reduce((a, b) => a + b.toolsCount, 0);
+    const avgLat = Math.round(sumLat / runs);
+    const avgPrompt = Math.round(sumPrompt / runs);
+    const avgComp = Math.round(sumComp / runs);
+    const avgTot = Math.round(sumTot / runs);
+    const okSec = okList.reduce((a, b) => a + Math.max(1, b.latencyMs), 0) / 1000;
+    const okOutTok = okList.reduce((a, b) => a + b.completionTokens, 0);
+    const tps = okList.length > 0 && okSec > 0 ? Math.round(((okOutTok || sumTot) / okSec) * 10) / 10 : 0;
+    const msPer100 = sumTot > 0 ? Math.round((sumLat / (sumTot / 100)) * 10) / 10 : avgLat;
+    // Lower composite cost = higher efficiencyScore (rewards reliability, low latency, and lean tokens/sec)
+    const errRate = errs / runs;
+    const efficiencyScore =
+      okList.length === 0
+        ? 0
+        : Math.round((1000 / Math.max(1, avgLat * 0.45 + avgTot * 0.55)) * (1 - errRate * 0.65) * 1000) / 10;
+
+    byBotRaw.push({
+      configKey,
+      botId: items[0].botId,
+      botName: items[0].botName,
+      providerLabel: items[0].providerLabel,
+      modelId: items[0].modelId,
+      runs,
+      okRuns: okList.length,
+      errorCount: errs,
+      avgLatencyMs: avgLat,
+      minLatencyMs: minLat,
+      maxLatencyMs: maxLat,
+      avgPromptTokens: avgPrompt,
+      avgCompletionTokens: avgComp,
+      avgTotalTokens: avgTot,
+      totalTokens: sumTot,
+      tokensPerSec: tps,
+      msPer100Tokens: msPer100,
+      toolsCount: sumTools,
+      efficiencyScore,
+      isMostEfficient: false,
+    });
+  }
+
+  byBotRaw.sort((a, b) => {
+    if (b.efficiencyScore !== a.efficiencyScore) return b.efficiencyScore - a.efficiencyScore;
+    if (a.avgLatencyMs !== b.avgLatencyMs) return a.avgLatencyMs - b.avgLatencyMs;
+    return a.avgTotalTokens - b.avgTotalTokens;
+  });
+
+  if (byBotRaw.length > 0 && byBotRaw[0].okRuns > 0) {
+    byBotRaw[0].isMostEfficient = true;
+  }
+
+  const top = byBotRaw.find((b) => b.isMostEfficient) ?? null;
+
+  return {
+    projectId: Number(projectId),
+    projectName,
+    days,
+    summary: {
+      totalRuns,
+      okRuns: okItems.length,
+      errorCount,
+      errorRatePct: totalRuns > 0 ? Math.round((errorCount / totalRuns) * 1000) / 10 : 0,
+      avgLatencyMs,
+      p95LatencyMs,
+      totalPromptTokens,
+      totalCompletionTokens,
+      totalTokens,
+      avgTokensPerRun: totalRuns > 0 ? Math.round(totalTokens / totalRuns) : 0,
+      tokensPerSec,
+      mostEfficientBot: top
+        ? {
+            botName: top.botName,
+            modelId: top.modelId,
+            providerLabel: top.providerLabel,
+            avgLatencyMs: top.avgLatencyMs,
+            avgTotalTokens: top.avgTotalTokens,
+            tokensPerSec: top.tokensPerSec,
+          }
+        : null,
+    },
+    byBot: byBotRaw,
+    trends,
+  };
+}
+
 // --- Native SQLite Backup ---
 export async function createDatabaseBackup(): Promise<{ filename: string; bytes: number; createdAt: string }> {
   const db = getDb();
@@ -1452,3 +3547,658 @@ export async function createDatabaseBackup(): Promise<{ filename: string; bytes:
     createdAt: new Date().toISOString(),
   };
 }
+
+// --- Phase 2: Project Leader Governance, Scoped Helper Bot & Team Work Runs ---
+export interface ProjectGovernanceState {
+  project_id: number;
+  leader_bot_id: number | null;
+  governance_mode: 'leader_controlled' | 'designated_bot' | 'collaborative';
+  designated_bot_id: number | null;
+  leader_rules: string;
+  strict_leader_gate: boolean;
+  helper_bot_id: number | null;
+  helper_scope_mode: 'entire_project' | 'specific_range';
+  helper_range_bot_ids: number[];
+  updated_at: string;
+}
+
+export function getProjectGovernance(projectId: number): ProjectGovernanceState {
+  const db = getDb();
+  const pid = Number(projectId);
+  const wsBots = listBots(pid);
+  const botIds = new Set(wsBots.map((b) => b.id));
+  const defaultLeader =
+    wsBots.find((b) => String(b.role_tier || '').toLowerCase() === 'leader') ??
+    wsBots.find((b) => String(b.role_tier || '').toLowerCase() === 'subleader') ??
+    wsBots[0] ??
+    null;
+
+  const row = db
+    .prepare('SELECT * FROM project_governance WHERE project_id = ?')
+    .get(pid) as Record<string, unknown> | undefined;
+
+  if (!row) {
+    return {
+      project_id: pid,
+      leader_bot_id: defaultLeader ? defaultLeader.id : null,
+      governance_mode: 'leader_controlled',
+      designated_bot_id: null,
+      leader_rules:
+        '1. Follow the Project Leader plan before taking action.\n2. Keep responses technical, concise, and verified.\n3. Report findings clearly to the team.',
+      strict_leader_gate: true,
+      helper_bot_id: null,
+      helper_scope_mode: 'entire_project',
+      helper_range_bot_ids: [],
+      updated_at: new Date().toISOString(),
+    };
+  }
+
+  const rawLeader = row.leader_bot_id != null ? Number(row.leader_bot_id) : null;
+  const leaderBotId = rawLeader && botIds.has(rawLeader) ? rawLeader : defaultLeader ? defaultLeader.id : null;
+  const rawDesig = row.designated_bot_id != null ? Number(row.designated_bot_id) : null;
+  const designatedBotId = rawDesig && botIds.has(rawDesig) ? rawDesig : null;
+  const rawHelper = row.helper_bot_id != null ? Number(row.helper_bot_id) : null;
+  const helperBotId = rawHelper && botIds.has(rawHelper) ? rawHelper : null;
+
+  let rangeIds: number[] = [];
+  try {
+    const parsed = JSON.parse(String(row.helper_range_bot_ids_json || '[]'));
+    if (Array.isArray(parsed)) {
+      rangeIds = parsed
+        .map((x) => Number(x))
+        .filter((id) => Number.isFinite(id) && botIds.has(id) && id !== helperBotId);
+    }
+  } catch {
+    rangeIds = [];
+  }
+
+  const rawMode = String(row.governance_mode || 'leader_controlled');
+  const governanceMode: 'leader_controlled' | 'designated_bot' | 'collaborative' =
+    rawMode === 'designated_bot' || rawMode === 'collaborative' ? rawMode : 'leader_controlled';
+  const rawScope = String(row.helper_scope_mode || 'entire_project');
+  const helperScopeMode: 'entire_project' | 'specific_range' =
+    rawScope === 'specific_range' ? 'specific_range' : 'entire_project';
+
+  return {
+    project_id: pid,
+    leader_bot_id: leaderBotId,
+    governance_mode: governanceMode,
+    designated_bot_id: designatedBotId,
+    leader_rules: String(
+      row.leader_rules ??
+        '1. Follow the Project Leader plan before taking action.\n2. Keep responses technical, concise, and verified.',
+    ),
+    strict_leader_gate: Boolean(row.strict_leader_gate ?? 1),
+    helper_bot_id: helperBotId,
+    helper_scope_mode: helperScopeMode,
+    helper_range_bot_ids: rangeIds,
+    updated_at: String(row.updated_at || new Date().toISOString()),
+  };
+}
+
+export function updateProjectGovernance(
+  projectId: number,
+  partial: Partial<{
+    leader_bot_id: number | null;
+    governance_mode: 'leader_controlled' | 'designated_bot' | 'collaborative';
+    designated_bot_id: number | null;
+    leader_rules: string;
+    strict_leader_gate: boolean;
+    helper_bot_id: number | null;
+    helper_scope_mode: 'entire_project' | 'specific_range';
+    helper_range_bot_ids: number[];
+  }>,
+): ProjectGovernanceState {
+  const db = getDb();
+  const pid = Number(projectId);
+  const current = getProjectGovernance(pid);
+  const wsBots = listBots(pid);
+  const botIds = new Set(wsBots.map((b) => b.id));
+
+  const nextLeader =
+    partial.leader_bot_id !== undefined
+      ? partial.leader_bot_id && botIds.has(Number(partial.leader_bot_id))
+        ? Number(partial.leader_bot_id)
+        : null
+      : current.leader_bot_id;
+
+  const nextMode: 'leader_controlled' | 'designated_bot' | 'collaborative' =
+    partial.governance_mode === 'designated_bot' ||
+    partial.governance_mode === 'collaborative' ||
+    partial.governance_mode === 'leader_controlled'
+      ? partial.governance_mode
+      : current.governance_mode;
+
+  const nextDesignated =
+    partial.designated_bot_id !== undefined
+      ? partial.designated_bot_id && botIds.has(Number(partial.designated_bot_id))
+        ? Number(partial.designated_bot_id)
+        : null
+      : current.designated_bot_id;
+
+  const nextRules =
+    partial.leader_rules !== undefined ? String(partial.leader_rules || '').trim().slice(0, 2000) : current.leader_rules;
+
+  const nextStrict =
+    partial.strict_leader_gate !== undefined ? Boolean(partial.strict_leader_gate) : current.strict_leader_gate;
+
+  const nextHelper =
+    partial.helper_bot_id !== undefined
+      ? partial.helper_bot_id && botIds.has(Number(partial.helper_bot_id))
+        ? Number(partial.helper_bot_id)
+        : null
+      : current.helper_bot_id;
+
+  const nextScope: 'entire_project' | 'specific_range' =
+    partial.helper_scope_mode === 'specific_range' || partial.helper_scope_mode === 'entire_project'
+      ? partial.helper_scope_mode
+      : current.helper_scope_mode;
+
+  // Hard rule: Helper Bot cannot assist itself; always strip nextHelper from range list
+  const rawRange =
+    partial.helper_range_bot_ids !== undefined ? partial.helper_range_bot_ids : current.helper_range_bot_ids;
+  const nextRange = Array.from(
+    new Set(
+      (Array.isArray(rawRange) ? rawRange : [])
+        .map((id) => Number(id))
+        .filter((id) => Number.isFinite(id) && botIds.has(id) && id !== nextHelper),
+    ),
+  );
+
+  db.prepare(
+    `INSERT INTO project_governance (
+       project_id, leader_bot_id, governance_mode, designated_bot_id,
+       leader_rules, strict_leader_gate, helper_bot_id, helper_scope_mode,
+       helper_range_bot_ids_json, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(project_id) DO UPDATE SET
+       leader_bot_id = excluded.leader_bot_id,
+       governance_mode = excluded.governance_mode,
+       designated_bot_id = excluded.designated_bot_id,
+       leader_rules = excluded.leader_rules,
+       strict_leader_gate = excluded.strict_leader_gate,
+       helper_bot_id = excluded.helper_bot_id,
+       helper_scope_mode = excluded.helper_scope_mode,
+       helper_range_bot_ids_json = excluded.helper_range_bot_ids_json,
+       updated_at = datetime('now')`,
+  ).run(
+    pid,
+    nextLeader,
+    nextMode,
+    nextDesignated,
+    nextRules,
+    nextStrict ? 1 : 0,
+    nextHelper,
+    nextScope,
+    JSON.stringify(nextRange),
+  );
+
+  return getProjectGovernance(pid);
+}
+
+export function isBotEligibleForHelper(projectId: number, targetBotId: number): {
+  eligible: boolean;
+  helperBot: Bot | null;
+  reason: string;
+} {
+  const gov = getProjectGovernance(projectId);
+  if (!gov.helper_bot_id) {
+    return { eligible: false, helperBot: null, reason: 'No Helper Bot assigned.' };
+  }
+  // Hard constraint: Helper Bot can never assist itself
+  if (Number(gov.helper_bot_id) === Number(targetBotId)) {
+    return { eligible: false, helperBot: null, reason: 'Helper Bot cannot assist itself.' };
+  }
+  const wsBots = listBots(projectId);
+  const helperBot = wsBots.find((b) => b.id === Number(gov.helper_bot_id)) ?? null;
+  if (!helperBot) {
+    return { eligible: false, helperBot: null, reason: 'Assigned Helper Bot not found.' };
+  }
+  if (gov.helper_scope_mode === 'entire_project') {
+    return { eligible: true, helperBot, reason: 'Helper Bot covers the entire project.' };
+  }
+  if (gov.helper_range_bot_ids.includes(Number(targetBotId))) {
+    return { eligible: true, helperBot, reason: 'Target bot is within the Helper Bot assigned range.' };
+  }
+  return { eligible: false, helperBot, reason: 'Target bot is outside the Helper Bot specific range.' };
+}
+
+export interface StoredTeamWorkRun {
+  id: number;
+  project_id: number;
+  chat_id: number;
+  goal: string;
+  status: 'running' | 'paused' | 'done' | 'stopped' | 'error';
+  control_signal: 'run' | 'pause' | 'stop';
+  current_turn: number;
+  max_turns: number;
+  active_speaker_bot_id: number | null;
+  turns: Record<string, unknown>[];
+  created_at: string;
+  updated_at: string;
+}
+
+function mapTeamWorkRunRow(row: Record<string, unknown>): StoredTeamWorkRun {
+  let turns: Record<string, unknown>[] = [];
+  try {
+    const parsed = JSON.parse(String(row.turns_json || '[]'));
+    if (Array.isArray(parsed)) turns = parsed;
+  } catch {
+    turns = [];
+  }
+  const rawStatus = String(row.status || 'running');
+  const status: StoredTeamWorkRun['status'] =
+    rawStatus === 'paused' || rawStatus === 'done' || rawStatus === 'stopped' || rawStatus === 'error'
+      ? rawStatus
+      : 'running';
+  const rawSig = String(row.control_signal || 'run');
+  const controlSignal: StoredTeamWorkRun['control_signal'] =
+    rawSig === 'pause' || rawSig === 'stop' ? rawSig : 'run';
+  return {
+    id: Number(row.id),
+    project_id: Number(row.project_id),
+    chat_id: Number(row.chat_id),
+    goal: String(row.goal || ''),
+    status,
+    control_signal: controlSignal,
+    current_turn: Number(row.current_turn ?? 0),
+    max_turns: Math.min(6, Math.max(1, Number(row.max_turns ?? 6))),
+    active_speaker_bot_id:
+      row.active_speaker_bot_id != null ? Number(row.active_speaker_bot_id) : null,
+    turns,
+    created_at: String(row.created_at || ''),
+    updated_at: String(row.updated_at || ''),
+  };
+}
+
+export function createTeamWorkRun(input: {
+  projectId: number;
+  chatId: number;
+  goal: string;
+  maxTurns?: number;
+  activeSpeakerBotId?: number | null;
+}): StoredTeamWorkRun {
+  const db = getDb();
+  const maxTurns = Math.min(6, Math.max(1, Math.floor(Number(input.maxTurns ?? 6)) || 6));
+  const info = db
+    .prepare(
+      `INSERT INTO team_work_runs (
+         project_id, chat_id, goal, status, control_signal, current_turn, max_turns, active_speaker_bot_id, turns_json
+       ) VALUES (?, ?, ?, 'running', 'run', 0, ?, ?, '[]')`,
+    )
+    .run(
+      Number(input.projectId),
+      Number(input.chatId),
+      String(input.goal || '').trim(),
+      maxTurns,
+      input.activeSpeakerBotId ?? null,
+    );
+  return getTeamWorkRun(Number(info.lastInsertRowid))!;
+}
+
+export function getTeamWorkRun(runId: number): StoredTeamWorkRun | null {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT * FROM team_work_runs WHERE id = ?')
+    .get(Number(runId)) as Record<string, unknown> | undefined;
+  return row ? mapTeamWorkRunRow(row) : null;
+}
+
+export function getLatestProjectTeamWorkRun(projectId: number): StoredTeamWorkRun | null {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT * FROM team_work_runs WHERE project_id = ? ORDER BY id DESC LIMIT 1')
+    .get(Number(projectId)) as Record<string, unknown> | undefined;
+  return row ? mapTeamWorkRunRow(row) : null;
+}
+
+export function updateTeamWorkRun(
+  runId: number,
+  updates: Partial<{
+    status: StoredTeamWorkRun['status'];
+    control_signal: StoredTeamWorkRun['control_signal'];
+    current_turn: number;
+    active_speaker_bot_id: number | null;
+    turns: Record<string, unknown>[];
+  }>,
+): StoredTeamWorkRun | null {
+  const db = getDb();
+  const existing = getTeamWorkRun(runId);
+  if (!existing) return null;
+  const nextStatus = updates.status ?? existing.status;
+  const nextSignal = updates.control_signal ?? existing.control_signal;
+  const nextTurn = updates.current_turn !== undefined ? Number(updates.current_turn) : existing.current_turn;
+  const nextSpeaker =
+    updates.active_speaker_bot_id !== undefined ? updates.active_speaker_bot_id : existing.active_speaker_bot_id;
+  const nextTurns = updates.turns !== undefined ? updates.turns : existing.turns;
+
+  db.prepare(
+    `UPDATE team_work_runs
+     SET status = ?, control_signal = ?, current_turn = ?, active_speaker_bot_id = ?, turns_json = ?, updated_at = datetime('now')
+     WHERE id = ?`,
+  ).run(nextStatus, nextSignal, nextTurn, nextSpeaker, JSON.stringify(nextTurns), Number(runId));
+  return getTeamWorkRun(runId);
+}
+
+export function controlTeamWorkRun(
+  runId: number,
+  action: 'pause' | 'resume' | 'stop',
+): StoredTeamWorkRun | null {
+  const existing = getTeamWorkRun(runId);
+  if (!existing) return null;
+  if (action === 'pause') {
+    return updateTeamWorkRun(runId, {
+      control_signal: 'pause',
+      status: existing.status === 'running' ? 'paused' : existing.status,
+    });
+  }
+  if (action === 'resume') {
+    return updateTeamWorkRun(runId, {
+      control_signal: 'run',
+      status: existing.status === 'paused' ? 'running' : existing.status,
+    });
+  }
+  return updateTeamWorkRun(runId, {
+    control_signal: 'stop',
+    status: 'stopped',
+  });
+}
+
+// --- Phase 3: Global Search Across Chats, Workspace Files & Long-Term Memories ---
+export function globalSearchWorkspace(
+  query: string,
+  projectId?: number | null,
+): {
+  query: string;
+  chats: {
+    message_id: number;
+    chat_id: number;
+    chat_title: string;
+    bot_id: number;
+    bot_name: string;
+    project_id: number;
+    role: string;
+    snippet: string;
+    created_at: string;
+  }[];
+  messages: {
+    message_id: number;
+    chat_id: number;
+    chat_title: string;
+    bot_id: number;
+    bot_name: string;
+    project_id: number;
+    role: string;
+    snippet: string;
+    created_at: string;
+  }[];
+  files: {
+    project_id: number;
+    project_name: string;
+    path: string;
+    relative_path: string;
+    snippet: string;
+    size: number;
+  }[];
+  memories: MemoryItem[];
+  total: number;
+} {
+  const db = getDb();
+  const q = String(query || '').trim();
+  if (!q) {
+    return { query: '', chats: [], messages: [], files: [], memories: [], total: 0 };
+  }
+  const qLower = q.toLowerCase();
+  const pid = projectId && Number.isFinite(Number(projectId)) && Number(projectId) > 0 ? Number(projectId) : null;
+
+  // 1. Search chat messages
+  const likeParam = `%${q}%`;
+  const msgRows = (
+    pid
+      ? db
+          .prepare(
+            `SELECT m.id AS message_id, m.chat_id, m.role, m.content, m.created_at,
+                    c.title AS chat_title, c.bot_id, c.project_id,
+                    COALESCE(m.sender_bot_name, b.name) AS bot_name
+             FROM messages m
+             JOIN chats c ON c.id = m.chat_id
+             JOIN bots b ON b.id = c.bot_id
+             WHERE c.project_id = ? AND (LOWER(m.content) LIKE LOWER(?) OR LOWER(c.title) LIKE LOWER(?))
+             ORDER BY m.id DESC LIMIT 20`,
+          )
+          .all(pid, likeParam, likeParam)
+      : db
+          .prepare(
+            `SELECT m.id AS message_id, m.chat_id, m.role, m.content, m.created_at,
+                    c.title AS chat_title, c.bot_id, c.project_id,
+                    COALESCE(m.sender_bot_name, b.name) AS bot_name
+             FROM messages m
+             JOIN chats c ON c.id = m.chat_id
+             JOIN bots b ON b.id = c.bot_id
+             WHERE LOWER(m.content) LIKE LOWER(?) OR LOWER(c.title) LIKE LOWER(?)
+             ORDER BY m.id DESC LIMIT 20`,
+          )
+          .all(likeParam, likeParam)
+  ) as Record<string, unknown>[];
+
+  const chats = msgRows.map((r) => {
+    const raw = String(r.content || '').replace(/\s+/g, ' ');
+    const idx = raw.toLowerCase().indexOf(qLower);
+    const start = idx > 40 ? idx - 40 : 0;
+    const snippet = (start > 0 ? '...' : '') + raw.slice(start, start + 160);
+    return {
+      message_id: Number(r.message_id),
+      chat_id: Number(r.chat_id),
+      chat_title: String(r.chat_title || 'Conversation'),
+      bot_id: Number(r.bot_id),
+      bot_name: String(r.bot_name || 'Agent'),
+      project_id: Number(r.project_id),
+      role: String(r.role || 'assistant'),
+      snippet,
+      created_at: String(r.created_at || ''),
+    };
+  });
+
+  // 2. Search workspace files
+  const targetProjects = pid
+    ? listProjects().filter((p) => p.id === pid)
+    : listProjects();
+  const files: {
+    project_id: number;
+    project_name: string;
+    path: string;
+    relative_path: string;
+    snippet: string;
+    size: number;
+  }[] = [];
+
+  for (const proj of targetProjects) {
+    const wsRoot = proj.workspace_path;
+    if (!wsRoot || !fs.existsSync(wsRoot)) continue;
+    const walk = (dir: string, relPrefix: string, depth: number) => {
+      if (depth > 3 || files.length >= 20) return;
+      let entries: fs.Dirent[] = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        if (files.length >= 20) break;
+        if (ent.name.startsWith('.') || ent.name === 'node_modules' || ent.name === '__pycache__') continue;
+        const full = path.join(dir, ent.name);
+        const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+        if (ent.isDirectory()) {
+          walk(full, rel, depth + 1);
+        } else if (ent.isFile()) {
+          let stat: fs.Stats;
+          try {
+            stat = fs.statSync(full);
+          } catch {
+            continue;
+          }
+          const nameMatches = rel.toLowerCase().includes(qLower);
+          let snippet = '';
+          let contentMatches = false;
+          if (stat.size <= 128 * 1024) {
+            try {
+              const txt = fs.readFileSync(full, 'utf8');
+              const pos = txt.toLowerCase().indexOf(qLower);
+              if (pos !== -1) {
+                contentMatches = true;
+                const s = Math.max(0, pos - 35);
+                snippet = txt.slice(s, s + 140).replace(/\s+/g, ' ');
+              } else if (nameMatches) {
+                snippet = txt.slice(0, 120).replace(/\s+/g, ' ');
+              }
+            } catch {
+              // binary file
+            }
+          }
+          if (nameMatches || contentMatches) {
+            files.push({
+              project_id: proj.id,
+              project_name: proj.name,
+              path: rel,
+              relative_path: rel,
+              snippet: snippet || `File (${stat.size} bytes)`,
+              size: stat.size,
+            });
+          }
+        }
+      }
+    };
+    walk(wsRoot, '', 0);
+  }
+
+  // 3. Search FTS5 memories
+  const memories = searchMemoriesFts(q, 20, pid ?? undefined);
+
+  return {
+    query: q,
+    chats,
+    messages: chats,
+    files,
+    memories,
+    total: chats.length + files.length + memories.length,
+  };
+}
+
+export type StoredOnboardingSubmission = OnboardingSubmission;
+
+interface OnboardingRow {
+  id: number;
+  recipient: string;
+  answers_json: string;
+  compiled_subject: string;
+  compiled_text: string;
+  compiled_markdown: string;
+  delivery_status: 'queued' | 'sent' | 'failed';
+  delivery_transport: string;
+  delivery_error: string;
+  sent_at: string | null;
+  created_at: string;
+}
+
+function hydrateOnboardingRow(row: OnboardingRow): StoredOnboardingSubmission {
+  let parsed: OnboardingAnswers = { primaryGoal: 'General Coding' };
+  try {
+    parsed = JSON.parse(row.answers_json || '{}') as OnboardingAnswers;
+  } catch {
+    parsed = { primaryGoal: 'General Coding' };
+  }
+  return {
+    id: Number(row.id),
+    recipient: String(row.recipient),
+    answers: parsed,
+    compiled_subject: String(row.compiled_subject),
+    compiled_text: String(row.compiled_text),
+    compiled_markdown: String(row.compiled_markdown),
+    delivery_status: row.delivery_status,
+    delivery_transport: String(row.delivery_transport || ''),
+    delivery_error: String(row.delivery_error || ''),
+    sent_at: row.sent_at ?? null,
+    created_at: String(row.created_at),
+  };
+}
+
+export function createOnboardingSubmission(input: {
+  recipient: string;
+  answers: OnboardingAnswers;
+  compiled_subject: string;
+  compiled_text: string;
+  compiled_markdown: string;
+}): StoredOnboardingSubmission {
+  const db = getDb();
+  const info = db
+    .prepare(
+      `INSERT INTO onboarding_submissions (recipient, answers_json, compiled_subject, compiled_text, compiled_markdown, delivery_status)
+       VALUES (?, ?, ?, ?, ?, 'queued')`,
+    )
+    .run(
+      input.recipient,
+      JSON.stringify(input.answers),
+      input.compiled_subject,
+      input.compiled_text,
+      input.compiled_markdown,
+    );
+  const row = db
+    .prepare('SELECT * FROM onboarding_submissions WHERE id = ?')
+    .get(Number(info.lastInsertRowid)) as unknown as OnboardingRow;
+  return hydrateOnboardingRow(row);
+}
+
+export function updateOnboardingDelivery(
+  id: number,
+  patch: {
+    delivery_status: 'queued' | 'sent' | 'failed';
+    delivery_transport?: string;
+    delivery_error?: string;
+  },
+): StoredOnboardingSubmission | null {
+  const db = getDb();
+  db.prepare(
+    `UPDATE onboarding_submissions
+     SET delivery_status = ?,
+         delivery_transport = ?,
+         delivery_error = ?,
+         sent_at = CASE WHEN ? = 'sent' THEN datetime('now') ELSE sent_at END
+     WHERE id = ?`,
+  ).run(
+    patch.delivery_status,
+    String(patch.delivery_transport ?? '').slice(0, 64),
+    String(patch.delivery_error ?? '').slice(0, 500),
+    patch.delivery_status,
+    id,
+  );
+  const row = db
+    .prepare('SELECT * FROM onboarding_submissions WHERE id = ?')
+    .get(id) as unknown as OnboardingRow | undefined;
+  return row ? hydrateOnboardingRow(row) : null;
+}
+
+export function getOnboardingSubmission(id: number): StoredOnboardingSubmission | null {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT * FROM onboarding_submissions WHERE id = ?')
+    .get(id) as unknown as OnboardingRow | undefined;
+  return row ? hydrateOnboardingRow(row) : null;
+}
+
+export function listOnboardingSubmissions(limit = 20): StoredOnboardingSubmission[] {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT * FROM onboarding_submissions ORDER BY id DESC LIMIT ?')
+    .all(Math.max(1, Math.min(100, Math.floor(limit)))) as unknown as OnboardingRow[];
+  return rows.map(hydrateOnboardingRow);
+}
+
+export function listQueuedOnboardingSubmissions(limit = 10): StoredOnboardingSubmission[] {
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT * FROM onboarding_submissions WHERE delivery_status = 'queued' ORDER BY id ASC LIMIT ?")
+    .all(Math.max(1, Math.min(50, Math.floor(limit)))) as unknown as OnboardingRow[];
+  return rows.map(hydrateOnboardingRow);
+}
+
+

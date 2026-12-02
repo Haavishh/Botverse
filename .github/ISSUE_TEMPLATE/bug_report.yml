@@ -1,0 +1,52 @@
+name: Bug Report
+description: Report a crash, routing bug, UI glitch, or Linux desktop packaging issue
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing Botverse! Please fill out the details below so we can reproduce the issue quickly.
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Runtime Mode
+      description: Which Botverse runtime were you using?
+      options:
+        - Web Mode (npm run dev / npm start)
+        - Linux Desktop (Flatpak)
+        - Linux Desktop (Source / pywebview)
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS / Linux Distro & Version
+      description: e.g. Debian 12 XFCE, Ubuntu 24.04 GNOME, etc.
+      placeholder: "Ubuntu 24.04 / X11"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      value: |
+        1. Launch Botverse using ...
+        2. Open ...
+        3. Click / run ...
+        4. See error ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Terminal Logs / Console Output (optional)
+      description: Redact any personal paths or API keys before pasting.
+      render: shell

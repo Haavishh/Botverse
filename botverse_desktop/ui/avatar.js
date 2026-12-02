@@ -800,6 +800,9 @@
           // Cycling pixel-matrix processing eyes
           const workStep = Math.floor(t * 4.5);
           renderEyes(false, workStep);
+          if (global.BotverseSound && typeof global.BotverseSound.playRobot === 'function') {
+            global.BotverseSound.playRobot('working', { seed, immediate: false });
+          }
         } else if (state === 'waiting') {
           // Curious tilted listening/waiting posture
           const dy = Math.sin(t * 2.1 + variant) * 1.0;
@@ -813,6 +816,9 @@
           const breath = 0.5 + 0.5 * Math.sin(t * 3.2);
           powerLed.setAttribute('opacity', (0.55 + breath * 0.45).toFixed(2));
           renderEyes(false, Math.floor(t * 2.2));
+          if (global.BotverseSound && typeof global.BotverseSound.playRobot === 'function') {
+            global.BotverseSound.playRobot('waiting', { seed, immediate: false });
+          }
         } else {
           // Calm idle breathing bob + gentle subtle sway + natural periodic blink
           const dy = Math.sin(t * 1.55 + variant) * 0.85;
@@ -834,6 +840,9 @@
           const shouldBlink = now <= blinkEndAt;
           if (shouldBlink !== isBlinking) {
             isBlinking = shouldBlink;
+            if (isBlinking && global.BotverseSound && typeof global.BotverseSound.playRobot === 'function') {
+              global.BotverseSound.playRobot('blink', { seed, immediate: false });
+            }
           }
           renderEyes(isBlinking, 0);
         }
@@ -854,9 +863,22 @@
 
     return {
       setState(nextState) {
-        state = nextState || 'idle';
+        const cleanNext = nextState || 'idle';
+        const changed = cleanNext !== state;
+        state = cleanNext;
         activeEyeModeKey = '';
         applyStaticStatePose();
+        if (changed && global.BotverseSound && typeof global.BotverseSound.playRobot === 'function') {
+          if (state === 'working') {
+            global.BotverseSound.playRobot('working', { seed, immediate: true });
+          } else if (state === 'waiting') {
+            global.BotverseSound.playRobot('waiting', { seed, immediate: true });
+          } else if (state === 'error') {
+            global.BotverseSound.playRobot('error', { seed, immediate: true });
+          } else {
+            global.BotverseSound.playRobot('idle', { seed, immediate: true });
+          }
+        }
         if (!reducedMotion && (animate || state === 'working' || state === 'waiting') && !rafId) {
           rafId = requestAnimationFrame(frame);
         }
@@ -871,6 +893,9 @@
         activeEyeModeKey = '';
         renderAccessories();
         renderEyes(isBlinking, 0);
+        if (global.BotverseSound && typeof global.BotverseSound.playRobot === 'function') {
+          global.BotverseSound.playRobot('blink', { seed, immediate: true });
+        }
       },
       destroy() {
         if (rafId) {

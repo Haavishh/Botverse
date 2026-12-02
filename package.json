@@ -2,8 +2,31 @@
   "name": "botverse",
   "private": true,
   "version": "1.0.0",
+  "description": "Lightweight local-first multi-agent AI workspace with SQLite WAL + FTS5 memory, smart tiered model routing, sandboxed tools, and web/Linux desktop parity.",
   "author": "SharperTechno",
   "license": "MIT",
+  "homepage": "https://github.com/Haavishh/Botverse#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Haavishh/Botverse.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Haavishh/Botverse/issues"
+  },
+  "keywords": [
+    "multi-agent",
+    "ai-workspace",
+    "sqlite-fts5",
+    "local-first",
+    "pywebview",
+    "linux-desktop",
+    "gemini",
+    "ollama",
+    "openrouter"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -13,16 +36,20 @@
     "clean": "rm -rf dist server.js",
     "install:browser": "bash botverse_desktop/scripts/install_lightpanda.sh",
     "lint": "tsc --noEmit",
-    "test": "node --import tsx --test src/lib/routing.test.ts server/skills.test.ts server/vault_api.test.ts"
+    "test": "node --import tsx --test --test-concurrency=1 src/lib/routing.test.ts server/skills.test.ts server/vault_api.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
     "@tailwindcss/vite": "^4.3.3",
+    "@types/d3": "^7.4.3",
+    "@types/nodemailer": "^8.0.2",
     "@vitejs/plugin-react": "^6.1.1",
+    "d3": "^7.9.2",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
+    "nodemailer": "^10.6.2",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "vite": "^8.3.0"

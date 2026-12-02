@@ -308,3 +308,327 @@ if (target.includes('redirect-ssrf')) {
     else process.env.LIGHTPANDA_PATH = prevLp;
   }
 });
+
+test('Phase 1-3: Deferred mid-task API switch handover, Leader Governance, Scoped Helper self-assist guard, and Global Search', () => {
+  return import('./db').then((dbMod) => {
+    const stale = dbMod.listProjects().find((p) => p.name.startsWith('TS Governance'));
+    if (stale) {
+      dbMod.deleteProjectPermanently(stale.id, { confirmPermanent: true, confirmName: stale.name });
+    }
+    const project = dbMod.createProject(`TS Governance Lab ${Date.now()}`);
+    const pid = project.id;
+
+    const leader = dbMod.createBot({
+      name: 'LeaderPrime',
+      description: 'Project Leader',
+      role_tier: 'Leader',
+      project_id: pid,
+      model_override: 'gemini-2.5-pro',
+    });
+    const worker = dbMod.createBot({
+      name: 'WorkerOne',
+      description: 'Code Implementer',
+      role_tier: 'Specialist',
+      project_id: pid,
+    });
+    const helper = dbMod.createBot({
+      name: 'HelperOne',
+      description: 'QA Helper',
+      role_tier: 'Specialist',
+      project_id: pid,
+    });
+
+    assert.equal(leader.model_override, 'gemini-2.5-pro');
+
+    // 1. Test deferred mid-task API switching & handover summary
+    const chat = dbMod.getOrCreateChat(worker.id, pid, true);
+    dbMod.insertMessage({
+      chat_id: chat.id,
+      role: 'user',
+      content: 'Build the telemetry pipeline.',
+    });
+    dbMod.insertMessage({
+      chat_id: chat.id,
+      role: 'assistant',
+      content: 'Telemetry pipeline initialized with ring buffers.',
+      sender_bot_id: worker.id,
+      model_trace: 'Gemini 2.5 Flash',
+    });
+
+    const queuedRes = dbMod.updateBot(worker.id, {
+      provider_id: null,
+      model_override: 'qwen/qwen-2.5-coder-32b-instruct:free',
+      chat_id: chat.id,
+      simulate_busy: true,
+    })!;
+    assert.equal(queuedRes.switch_status, 'queued');
+    assert.equal(queuedRes.has_pending_switch, true);
+    assert.equal(queuedRes.pending_model_override, 'qwen/qwen-2.5-coder-32b-instruct:free');
+    assert.equal(queuedRes.model_override, '');
+
+    const appliedRes = dbMod.finalizePendingBotApiSwitch(worker.id, chat.id);
+    assert.equal(appliedRes.applied, true);
+    assert.equal(appliedRes.bot?.has_pending_switch, false);
+    assert.equal(appliedRes.bot?.model_override, 'qwen/qwen-2.5-coder-32b-instruct:free');
+    assert.match(appliedRes.handover_summary, /Handover Summary/);
+
+    // 2. Test Leader Governance & Scoped Helper Bot self-assist prevention
+    const gov = dbMod.updateProjectGovernance(pid, {
+      leader_bot_id: leader.id,
+      governance_mode: 'leader_controlled',
+      leader_rules: 'Enforce strict type checking.',
+      helper_bot_id: helper.id,
+      helper_scope_mode: 'specific_range',
+      helper_range_bot_ids: [worker.id, helper.id],
+    });
+    assert.equal(gov.leader_bot_id, leader.id);
+    assert.equal(gov.helper_bot_id, helper.id);
+    // Helper bot cannot be in its own range list
+    assert.equal(gov.helper_range_bot_ids.includes(helper.id), false);
+    assert.equal(gov.helper_range_bot_ids.includes(worker.id), true);
+
+    const selfCheck = dbMod.isBotEligibleForHelper(pid, helper.id);
+    assert.equal(selfCheck.eligible, false);
+    assert.match(selfCheck.reason, /cannot assist itself/i);
+
+    const workerCheck = dbMod.isBotEligibleForHelper(pid, worker.id);
+    assert.equal(workerCheck.eligible, true);
+    assert.equal(workerCheck.helperBot?.id, helper.id);
+
+    // 3. Test Global Workspace Search
+    dbMod.addMemory('Always validate ring buffer watermarks in telemetry_pipeline_v2', 'architecture', pid, worker.id);
+    const searchRes = dbMod.globalSearchWorkspace('telemetry', pid);
+    assert.ok(searchRes.messages.length >= 1);
+    assert.ok(searchRes.memories.length >= 1);
+
+    // Clean up test project
+    dbMod.deleteProjectPermanently(pid, { confirmPermanent: true, confirmName: project.name });
+  });
+});
+
+test('Transcript serialization defers cross-bot turn payloads and getMessageTraceDetails loads them on demand', () => {
+  return import('./db').then((dbMod) => {
+    const project = dbMod.createProject(`Trace Test Lab ${Date.now()}`);
+    const pid = project.id;
+
+    try {
+      const manager = dbMod.createBot({
+        name: 'ManagerBot',
+        description: 'Coordinates builds',
+        role_tier: 'Leader',
+        project_id: pid,
+      });
+      const worker = dbMod.createBot({
+        name: 'WorkerBot',
+        description: 'Executes builds',
+        role_tier: 'Specialist',
+        project_id: pid,
+      });
+
+      const chat = dbMod.getOrCreateChat(manager.id, pid, true);
+      const run = dbMod.createTeamWorkRun({
+        projectId: pid,
+        chatId: chat.id,
+        goal: 'Ship release package cleanly',
+        maxTurns: 4,
+      });
+
+      const turn1 = dbMod.insertMessage({
+        chat_id: chat.id,
+        role: 'assistant',
+        sender_bot_id: manager.id,
+        sender_bot_name: manager.name,
+        content: 'Detailed manager plan secret body text that must NOT preload.',
+        model_trace: 'Team Work · Turn 1/4 · Gemini 4 Neon',
+        tools_used: [
+          {
+            tool: 'delegate_to_bot',
+            args: { bot_name: 'WorkerBot', task: 'Run packaging check' },
+            status: 'ok',
+            duration_ms: 42,
+            result: '[Response from @WorkerBot via Gemini 4 Hydrogen]:\nPackaging check queued',
+          },
+        ],
+      });
+
+      const turn2 = dbMod.insertMessage({
+        chat_id: chat.id,
+        role: 'assistant',
+        sender_bot_id: worker.id,
+        sender_bot_name: worker.name,
+        content: 'Detailed worker verification output that must only load when clicked.',
+        model_trace: 'Team Work · Turn 2/4 · Gemini 4 Hydrogen',
+        tools_used: [
+          {
+            tool: 'read_file',
+            args: { path: 'package.json' },
+            status: 'ok',
+            duration_ms: 15,
+            result: '{"name":"botverse"}',
+          },
+        ],
+      });
+
+      dbMod.updateTeamWorkRun(run.id, {
+        status: 'done',
+        current_turn: 2,
+        turns: [
+          {
+            turn: 1,
+            max_turns: 4,
+            speaker_bot_id: manager.id,
+            speaker_bot_name: manager.name,
+            role_tier: 'Leader',
+            delegated_to_bot_name: 'WorkerBot',
+            message_id: turn1.id,
+            created_at: turn1.created_at,
+          },
+          {
+            turn: 2,
+            max_turns: 4,
+            speaker_bot_id: worker.id,
+            speaker_bot_name: worker.name,
+            role_tier: 'Specialist',
+            message_id: turn2.id,
+            created_at: turn2.created_at,
+          },
+        ],
+      });
+
+      const raw = dbMod.listMessages(chat.id);
+      assert.equal(raw.length, 2);
+      assert.match(raw[0].content, /must NOT preload/);
+      assert.match(raw[1].content, /only load when clicked/);
+
+      const serialized = dbMod.serializeTranscriptMessages(raw, manager.id);
+      assert.equal(serialized.length, 2);
+      // Both team-work turns have deferred content and stripped heavy payloads
+      assert.equal(serialized[0].content, '');
+      assert.equal(serialized[0].content_deferred, true);
+      assert.equal(serialized[0].team_turn_summary?.turn, 1);
+      assert.equal(serialized[0].team_turn_summary?.max_turns, 4);
+      assert.equal(serialized[0].team_turn_summary?.delegated_to_bot_name, 'WorkerBot');
+      assert.equal(serialized[0].tools_used[0].deferred, true);
+      assert.equal(serialized[0].tools_used[0].result, '');
+      assert.equal(serialized[0].tools_used[0].args.bot_name, 'WorkerBot');
+      assert.equal(serialized[0].tools_used[0].args.task, undefined);
+
+      assert.equal(serialized[1].content, '');
+      assert.equal(serialized[1].content_deferred, true);
+      assert.equal(serialized[1].team_turn_summary?.turn, 2);
+      assert.equal(serialized[1].tools_used[0].deferred, true);
+
+      // Clicking turn 2 dynamically fetches full content + previous/next handoffs + run context
+      const trace2 = dbMod.getMessageTraceDetails(turn2.id);
+      assert.ok(trace2);
+      assert.equal(trace2.message.id, turn2.id);
+      assert.match(trace2.message.content, /only load when clicked/);
+      assert.equal(trace2.message.content_deferred, false);
+      assert.equal(trace2.message.tools_used[0].result, '{"name":"botverse"}');
+      assert.equal(trace2.teamWorkContext?.runId, run.id);
+      assert.equal(trace2.teamWorkContext?.goal, 'Ship release package cleanly');
+      assert.equal(trace2.teamWorkContext?.turn, 2);
+      assert.equal(trace2.teamWorkContext?.previousTurn?.turn, 1);
+      assert.equal(trace2.teamWorkContext?.previousTurn?.speaker_bot_name, 'ManagerBot');
+
+      // Clicking "Messaged WorkerBot" loads peer exchanges dynamically
+      const peerTrace = dbMod.getMessageTraceDetails(turn1.id, 'WorkerBot');
+      assert.ok(peerTrace);
+      assert.equal(peerTrace.peerExchanges.length, 1);
+      assert.equal(peerTrace.peerExchanges[0].senderBotName, 'ManagerBot');
+      assert.equal(peerTrace.peerExchanges[0].peerBotName, 'WorkerBot');
+      assert.match(peerTrace.peerExchanges[0].taskText, /Run packaging check/);
+      assert.match(peerTrace.peerExchanges[0].replyText, /Packaging check queued/);
+      assert.equal(peerTrace.peerExchanges[0].peerModelTrace, 'Gemini 4 Hydrogen');
+    } finally {
+      dbMod.deleteProjectPermanently(pid, { confirmPermanent: true, confirmName: project.name });
+    }
+  });
+});
+
+test('selector: 3-tier classification, safe local math, tool pruning, and manual override', async () => {
+    const selectorMod = await import('./selector');
+    const allTools = ['files', 'web_search', 'fetch_url', 'browser', 'python_eval', 'terminal', 'memory', 'delegate'];
+
+    const greeting = selectorMod.classifyRequest('yo bro', 'Specialist', allTools);
+    assert.equal(greeting.selected_tier, 'trivial');
+    assert.equal(greeting.recommended_model, selectorMod.MODEL_HYDROGEN);
+    assert.equal(greeting.minimal_system_prompt, true);
+    assert.deepEqual(greeting.active_tools, []);
+
+    const math = selectorMod.classifyRequest('sqrt(144) * 3', 'Specialist', allTools, { localFastAnswer: true });
+    assert.equal(math.selected_tier, 'trivial');
+    assert.equal(math.local_handled, true);
+    assert.equal(math.local_answer, '36');
+    assert.deepEqual(math.active_tools, []);
+    assert.equal(selectorMod.evaluateSafeLocalMath('__import__("os").system("id")'), null);
+
+    const std = selectorMod.classifyRequest('Edit src/App.tsx to fix button spacing', 'Specialist', allTools);
+    assert.equal(std.selected_tier, 'standard');
+    assert.equal(std.recommended_model, selectorMod.MODEL_HYDROGEN);
+    assert.deepEqual(std.active_tools, ['files']);
+
+    const leader = selectorMod.classifyRequest('Coordinate the cross-file release workflow', 'Leader', allTools, {
+      teamWork: true,
+    });
+    assert.equal(leader.selected_tier, 'deep');
+    assert.equal(leader.recommended_model, selectorMod.MODEL_NEON);
+    assert.deepEqual(leader.active_tools, allTools);
+
+    assert.equal(selectorMod.isAutoModelSelection('Auto (Smart Tiered)', null), true);
+    assert.equal(selectorMod.isAutoModelSelection('gemini-2.5-pro', null), false);
+
+    const sampleProviders = [
+      {
+        id: 1,
+        label: 'Gemini Hydrogen',
+        provider_type: 'gemini' as const,
+        env_var_name: 'GEMINI_API_KEY',
+        base_url: 'https://generativelanguage.googleapis.com',
+        model_id: 'gemini-4-hydrogen',
+        daily_cap: 100,
+        used_today: 0,
+        last_reset_date: '2026-11-30',
+        cooldown_until: 0,
+        is_free: true,
+        priority: 1,
+        enabled: true,
+        configured_on_server: true,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 2,
+        label: 'Gemini Neon',
+        provider_type: 'gemini' as const,
+        env_var_name: 'GEMINI_API_KEY',
+        base_url: 'https://generativelanguage.googleapis.com',
+        model_id: 'gemini-4-neon',
+        daily_cap: 100,
+        used_today: 0,
+        last_reset_date: '2026-11-30',
+        cooldown_until: 0,
+        is_free: false,
+        priority: 2,
+        enabled: true,
+        configured_on_server: true,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ];
+    const autoLeader = selectorMod.selectTieredProvider({
+      providers: sampleProviders,
+      preferredId: null,
+      strictFreeOnly: false,
+      modelOverride: 'Auto (Smart Tiered)',
+      decision: leader,
+    });
+    assert.equal(autoLeader.provider?.model_id, 'gemini-4-neon');
+
+    const pinned = selectorMod.selectTieredProvider({
+      providers: sampleProviders,
+      preferredId: 1,
+      strictFreeOnly: false,
+      modelOverride: 'gemini-2.5-pro',
+      decision: std,
+    });
+    assert.equal(pinned.provider?.model_id, 'gemini-2.5-pro');
+});

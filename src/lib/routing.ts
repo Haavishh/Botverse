@@ -149,13 +149,6 @@ export function selectEligibleProvider(
     return { ok: true };
   };
 
-  if (preferFastSubagent) {
-    const fast = providers.find((p) => p.model_id.toLowerCase() === 'gemini-3.1-flash-lite' && isEligible(p).ok);
-    if (fast) {
-      return { provider: fast, failoverApplied: false, reason: 'fast subagent (gemini-3.1-flash-lite)' };
-    }
-  }
-
   let preferredReason = '';
   if (preferredId !== null) {
     const preferred = providers.find((p) => p.id === preferredId);
@@ -165,6 +158,17 @@ export function selectEligibleProvider(
         return { provider: preferred, failoverApplied: false, reason: 'preferred' };
       }
       preferredReason = check.why ?? 'unavailable';
+    }
+  }
+
+  if (preferFastSubagent) {
+    const fast = providers.find((p) => p.model_id.toLowerCase() === 'gemini-3.1-flash-lite' && isEligible(p).ok);
+    if (fast) {
+      return {
+        provider: fast,
+        failoverApplied: preferredId !== null && fast.id !== preferredId,
+        reason: preferredReason ? `Failover (${preferredReason})` : 'fast subagent (gemini-3.1-flash-lite)',
+      };
     }
   }
 

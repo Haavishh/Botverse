@@ -58,14 +58,74 @@
       return httpJson('/api/settings', { method: 'PATCH', body: JSON.stringify(partial) });
     },
 
-    async createProject(name) {
-      if (hasPywebview()) return global.pywebview.api.create_project(name);
-      return httpJson('/api/projects', { method: 'POST', body: JSON.stringify({ name }) });
+    async getOnboardingStatus() {
+      if (hasPywebview()) return global.pywebview.api.get_onboarding_status();
+      return httpJson('/api/onboarding/status');
+    },
+
+    async submitOnboardingIntake(answers) {
+      if (hasPywebview()) return global.pywebview.api.submit_onboarding_intake(answers);
+      return httpJson('/api/onboarding/submit', { method: 'POST', body: JSON.stringify(answers || {}) });
+    },
+
+    async skipOnboardingIntake() {
+      if (hasPywebview()) return global.pywebview.api.skip_onboarding_intake();
+      return httpJson('/api/onboarding/skip', { method: 'POST', body: JSON.stringify({}) });
+    },
+
+    async getProjectLocationPresets() {
+      if (hasPywebview()) return global.pywebview.api.get_project_location_presets();
+      return httpJson('/api/project-location-presets');
+    },
+
+    async pickFolderLocation() {
+      if (hasPywebview() && typeof global.pywebview.api.pick_folder_location === 'function') {
+        return global.pywebview.api.pick_folder_location();
+      }
+      return { cancelled: true, path: '' };
+    },
+
+    async openProjectFolder(projectId) {
+      if (hasPywebview() && typeof global.pywebview.api.open_project_folder === 'function') {
+        return global.pywebview.api.open_project_folder(projectId);
+      }
+      return { ok: false };
+    },
+
+    async createProject(name, customPath) {
+      if (hasPywebview()) return global.pywebview.api.create_project(name, customPath || '');
+      return httpJson('/api/projects', {
+        method: 'POST',
+        body: JSON.stringify({ name, customPath: customPath || '' }),
+      });
     },
 
     async renameProject(projectId, name) {
       if (hasPywebview()) return global.pywebview.api.rename_project(projectId, name);
       return httpJson(`/api/projects/${projectId}`, { method: 'PATCH', body: JSON.stringify({ name }) });
+    },
+
+    async updateProjectLocation(projectId, customPath, mode) {
+      if (hasPywebview()) return global.pywebview.api.update_project_location(projectId, customPath || '', mode || 'move');
+      return httpJson(`/api/projects/${projectId}/location`, {
+        method: 'PATCH',
+        body: JSON.stringify({ customPath: customPath || '', mode: mode || 'move' }),
+      });
+    },
+
+    async getProjectDeletePreview(projectId) {
+      if (hasPywebview()) return global.pywebview.api.get_project_delete_preview(projectId);
+      return httpJson(`/api/projects/${projectId}/delete-preview`);
+    },
+
+    async deleteProjectPermanently(projectId, confirmName) {
+      if (hasPywebview()) {
+        return global.pywebview.api.delete_project_permanently(projectId, true, confirmName || '');
+      }
+      return httpJson(`/api/projects/${projectId}`, {
+        method: 'DELETE',
+        body: JSON.stringify({ confirmPermanent: true, confirmName: confirmName || '' }),
+      });
     },
 
     async listProjectFiles(projectId, subpath) {
@@ -79,6 +139,113 @@
       return httpJson(`/api/projects/${projectId}/file?path=${encodeURIComponent(relPath)}`);
     },
 
+    async createProjectFolder(projectId, relPath) {
+      if (hasPywebview()) return global.pywebview.api.create_project_folder(projectId, relPath);
+      return httpJson(`/api/projects/${projectId}/folders`, {
+        method: 'POST',
+        body: JSON.stringify({ path: relPath }),
+      });
+    },
+
+    async importProjectFiles(projectId, payload) {
+      if (hasPywebview()) return global.pywebview.api.import_project_files(projectId, payload || {});
+      return httpJson(`/api/projects/${projectId}/import-files`, {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      });
+    },
+
+    async listCommonFolders(alias, subpath) {
+      if (hasPywebview()) return global.pywebview.api.list_common_folders(alias || '', subpath || '');
+      const params = new URLSearchParams();
+      if (alias) params.set('alias', alias);
+      if (subpath) params.set('subpath', subpath);
+      const qs = params.toString();
+      return httpJson(`/api/common-folders${qs ? `?${qs}` : ''}`);
+    },
+
+    async importCommonItem(projectId, alias, relPath, destSubpath) {
+      if (hasPywebview()) {
+        return global.pywebview.api.import_common_item(projectId, alias, relPath, destSubpath || '');
+      }
+      return httpJson(`/api/projects/${projectId}/import-common`, {
+        method: 'POST',
+        body: JSON.stringify({ alias, path: relPath, destSubpath: destSubpath || '' }),
+      });
+    },
+
+    async listProjectLibraries(projectId) {
+      if (hasPywebview()) return global.pywebview.api.list_project_libraries(projectId);
+      return httpJson(`/api/projects/${projectId}/libraries`);
+    },
+
+    async searchOpenSourceLibraries(query, ecosystem) {
+      if (hasPywebview()) return global.pywebview.api.search_open_source_libraries(query || '', ecosystem || 'all');
+      return httpJson(
+        `/api/libraries/search?q=${encodeURIComponent(query || '')}&ecosystem=${encodeURIComponent(ecosystem || 'all')}`,
+      );
+    },
+
+    async downloadProjectLibrary(projectId, ecosystem, name, version) {
+      if (hasPywebview()) {
+        return global.pywebview.api.download_project_library(projectId, ecosystem, name, version || '');
+      }
+      return httpJson(`/api/projects/${projectId}/libraries/download`, {
+        method: 'POST',
+        body: JSON.stringify({ ecosystem, name, version: version || '' }),
+      });
+    },
+
+    async removeProjectLibrary(projectId, ecosystem, name) {
+      if (hasPywebview()) return global.pywebview.api.remove_project_library(projectId, ecosystem, name);
+      return httpJson(`/api/projects/${projectId}/libraries`, {
+        method: 'DELETE',
+        body: JSON.stringify({ ecosystem, name }),
+      });
+    },
+
+    async getProjectTerminals(projectId) {
+      if (hasPywebview()) return global.pywebview.api.get_project_terminals(projectId);
+      return httpJson(`/api/projects/${projectId}/terminals`);
+    },
+
+    async runProjectTerminal(projectId, command, botName, preferredTerminal) {
+      if (hasPywebview()) {
+        return global.pywebview.api.run_project_terminal(
+          projectId,
+          command,
+          botName || 'User',
+          preferredTerminal == null ? null : Number(preferredTerminal),
+        );
+      }
+      return httpJson(`/api/projects/${projectId}/terminals/run`, {
+        method: 'POST',
+        body: JSON.stringify({
+          command,
+          botName: botName || 'User',
+          preferredTerminal: preferredTerminal == null ? null : Number(preferredTerminal),
+        }),
+      });
+    },
+
+    async resetProjectTerminals(projectId) {
+      if (hasPywebview()) return global.pywebview.api.reset_project_terminals(projectId);
+      return httpJson(`/api/projects/${projectId}/terminals/reset`, { method: 'POST' });
+    },
+
+    async summarizeProjectTerminals(projectId) {
+      if (hasPywebview()) return global.pywebview.api.summarize_project_terminals(projectId);
+      return httpJson(`/api/projects/${projectId}/terminals/summarize`, { method: 'POST' });
+    },
+
+    async pruneProjectTerminals(projectId, options) {
+      if (hasPywebview()) return global.pywebview.api.prune_project_terminals(projectId, options || {});
+      return httpJson(`/api/projects/${projectId}/terminals/prune`, {
+        method: 'POST',
+        body: JSON.stringify(options || {}),
+      });
+    },
+
     async createBot(payload) {
       if (hasPywebview()) return global.pywebview.api.create_bot(payload);
       return httpJson('/api/bots', { method: 'POST', body: JSON.stringify(payload) });
@@ -87,6 +254,84 @@
     async updateBot(botId, payload) {
       if (hasPywebview()) return global.pywebview.api.update_bot(botId, payload);
       return httpJson(`/api/bots/${botId}`, { method: 'PATCH', body: JSON.stringify(payload) });
+    },
+
+    async assignBotApi(botId, payload) {
+      if (hasPywebview() && typeof global.pywebview.api.assign_bot_api === 'function') {
+        return global.pywebview.api.assign_bot_api(botId, payload || {});
+      }
+      return httpJson(`/api/bots/${botId}`, { method: 'PATCH', body: JSON.stringify(payload || {}) });
+    },
+
+    async cancelPendingBotSwitch(botId) {
+      if (hasPywebview() && typeof global.pywebview.api.cancel_pending_bot_switch === 'function') {
+        return global.pywebview.api.cancel_pending_bot_switch(botId);
+      }
+      return httpJson(`/api/bots/${botId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ has_pending_switch: false }),
+      });
+    },
+
+    async getModelPresets() {
+      if (hasPywebview() && typeof global.pywebview.api.get_model_presets === 'function') {
+        return global.pywebview.api.get_model_presets();
+      }
+      return httpJson('/api/model-presets');
+    },
+
+    async getProjectGovernance(projectId) {
+      if (hasPywebview() && typeof global.pywebview.api.get_project_governance === 'function') {
+        return global.pywebview.api.get_project_governance(projectId);
+      }
+      return httpJson(`/api/projects/${projectId}/governance`);
+    },
+
+    async updateProjectGovernance(projectId, payload) {
+      if (hasPywebview() && typeof global.pywebview.api.update_project_governance === 'function') {
+        return global.pywebview.api.update_project_governance(projectId, payload || {});
+      }
+      return httpJson(`/api/projects/${projectId}/governance`, {
+        method: 'PUT',
+        body: JSON.stringify(payload || {}),
+      });
+    },
+
+    async getProjectTeamWork(projectId) {
+      if (hasPywebview() && typeof global.pywebview.api.get_project_team_work === 'function') {
+        return global.pywebview.api.get_project_team_work(projectId);
+      }
+      return httpJson(`/api/projects/${projectId}/team-work`);
+    },
+
+    async startTeamWork(payload) {
+      if (hasPywebview() && typeof global.pywebview.api.start_team_work === 'function') {
+        return global.pywebview.api.start_team_work(payload || {});
+      }
+      return httpJson('/api/team-work/start', {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      });
+    },
+
+    async controlTeamWork(runId, action) {
+      if (hasPywebview() && typeof global.pywebview.api.control_team_work === 'function') {
+        return global.pywebview.api.control_team_work(runId, action);
+      }
+      return httpJson(`/api/team-work/${runId}/control`, {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      });
+    },
+
+    async globalSearch(query, projectId) {
+      if (hasPywebview() && typeof global.pywebview.api.global_search === 'function') {
+        return global.pywebview.api.global_search(query || '', projectId ?? null);
+      }
+      const params = new URLSearchParams();
+      if (query) params.set('q', query);
+      if (projectId) params.set('projectId', String(projectId));
+      return httpJson(`/api/global-search?${params.toString()}`);
     },
 
     async deleteBot(botId) {
@@ -132,6 +377,26 @@
       return httpJson(`/api/vault/${encodeURIComponent(provider)}`, { method: 'DELETE' });
     },
 
+    async discoverLocalModels() {
+      if (hasPywebview()) return global.pywebview.api.discover_local_models();
+      return httpJson('/api/local-models/discover');
+    },
+
+    async importLocalModel(payload) {
+      if (hasPywebview()) return global.pywebview.api.import_local_model(payload || {});
+      return httpJson('/api/local-models/import', {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      });
+    },
+
+    async pickLocalModelFile(assignBotId, baseUrl) {
+      if (hasPywebview()) {
+        return global.pywebview.api.pick_local_model_file(assignBotId ?? null, baseUrl || '');
+      }
+      throw new Error('Native model file dialog is only available on desktop.');
+    },
+
     async loadBotChat(botId, projectId) {
       if (hasPywebview()) return global.pywebview.api.load_bot_chat(botId, projectId);
       return httpJson(`/api/chats?botId=${botId}&projectId=${projectId}`);
@@ -157,6 +422,23 @@
       });
     },
 
+    async runBulkProcess(botIds, projectId, prompt, attachments, saveToThreads) {
+      const saveFlag = saveToThreads !== false;
+      if (hasPywebview()) {
+        return global.pywebview.api.run_bulk_process(botIds || [], projectId, prompt, attachments || [], saveFlag);
+      }
+      return httpJson('/api/bulk-process', {
+        method: 'POST',
+        body: JSON.stringify({
+          botIds: botIds || [],
+          projectId,
+          prompt,
+          attachments: attachments || [],
+          saveToThreads: saveFlag,
+        }),
+      });
+    },
+
     async pollChatTasks(chatId) {
       if (hasPywebview()) {
         return global.pywebview.api.poll_chat_tasks(chatId);
@@ -171,10 +453,20 @@
       return httpJson(`/api/tasks/${taskId}/stop`, { method: 'POST' });
     },
 
-    async searchMemories(query) {
-      if (hasPywebview()) return global.pywebview.api.search_memories(query || '');
-      const qs = query ? `?q=${encodeURIComponent(query)}` : '';
-      return httpJson(`/api/memories${qs}`);
+    async getMemoryDistribution() {
+      if (hasPywebview()) return global.pywebview.api.get_memory_distribution();
+      return httpJson('/api/memories/distribution');
+    },
+
+    async searchMemories(query, projectId) {
+      if (hasPywebview()) return global.pywebview.api.search_memories(query || '', projectId ?? null);
+      const params = new URLSearchParams();
+      if (query) params.set('q', query);
+      if (projectId !== undefined && projectId !== null && projectId !== '') {
+        params.set('projectId', String(projectId));
+      }
+      const qs = params.toString();
+      return httpJson(`/api/memories${qs ? `?${qs}` : ''}`);
     },
 
     async addMemory(fact, category, projectId) {
@@ -188,6 +480,55 @@
     async deleteMemory(memoryId) {
       if (hasPywebview()) return global.pywebview.api.delete_memory(memoryId);
       return httpJson(`/api/memories/${memoryId}`, { method: 'DELETE' });
+    },
+
+    async listSearchHistory(options) {
+      const opts = options || {};
+      if (hasPywebview()) {
+        return global.pywebview.api.list_search_history(opts.scope || null, opts.projectId || null, opts.limit || 60);
+      }
+      const params = new URLSearchParams();
+      if (opts.scope) params.set('scope', opts.scope);
+      if (opts.projectId) params.set('projectId', String(opts.projectId));
+      if (opts.limit) params.set('limit', String(opts.limit));
+      const qs = params.toString();
+      return httpJson(`/api/search-history${qs ? `?${qs}` : ''}`);
+    },
+
+    async recordSearchHistory(scope, query, projectId, resultCount) {
+      if (hasPywebview()) {
+        return global.pywebview.api.record_search_history(scope || 'memory', query || '', projectId || null, resultCount || 0);
+      }
+      return httpJson('/api/search-history', {
+        method: 'POST',
+        body: JSON.stringify({ scope: scope || 'memory', query: query || '', projectId: projectId || null, resultCount: resultCount || 0 }),
+      });
+    },
+
+    async deleteSearchHistoryEntry(entryId) {
+      if (hasPywebview()) return global.pywebview.api.delete_search_history_entry(entryId);
+      return httpJson(`/api/search-history/${entryId}`, { method: 'DELETE' });
+    },
+
+    async pruneSearchHistory(options) {
+      if (hasPywebview()) return global.pywebview.api.prune_search_history(options || {});
+      return httpJson('/api/search-history/prune', {
+        method: 'POST',
+        body: JSON.stringify(options || {}),
+      });
+    },
+
+    async getProjectMetrics(projectId, options) {
+      const opts = options || {};
+      const daysArg = opts.days === null ? 'all' : opts.days !== undefined ? opts.days : 30;
+      const botIdArg = opts.botId ? Number(opts.botId) : null;
+      if (hasPywebview()) {
+        return global.pywebview.api.get_project_metrics(Number(projectId), daysArg, botIdArg);
+      }
+      const qs = new URLSearchParams();
+      qs.set('days', String(daysArg));
+      if (botIdArg) qs.set('botId', String(botIdArg));
+      return httpJson(`/api/projects/${Number(projectId)}/metrics?${qs.toString()}`);
     },
 
     async createJob(payload) {

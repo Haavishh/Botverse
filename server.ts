@@ -7,6 +7,7 @@ import { createServer as createViteServer } from 'vite';
 import {
   addMemory,
   clearLocalVaultCredential,
+  controlTeamWorkRun,
   countMemories,
   createBot,
   createDatabaseBackup,
@@ -19,40 +20,68 @@ import {
   deleteJob,
   deleteMemory,
   deletePlugin,
+  deleteProjectPermanently,
   deleteProvider,
+  deleteSearchHistoryEntry,
+  getChatById,
   getDb,
+  getLatestProjectTeamWorkRun,
   getLocalVaultPath,
   getLocalVaultStatus,
+  getMemoryFtsDistribution,
+  getMessageTraceDetails,
+  getModelPresets,
   getOrCreateChat,
+  getProjectAgentMetrics,
   getProjectById,
+  getProjectDeletionPreview,
+  getProjectGovernance,
   getRunningTaskForChat,
   getSettings,
+  getTeamWorkRun,
+  globalSearchWorkspace,
   listActiveTasks,
   listBots,
   listChatsForBot,
   listJobs,
   listMemories,
   listMessages,
+  listOnboardingSubmissions,
   listPlugins,
   listProjects,
   listProviders,
+  listSearchHistory,
+  pruneOldSearchHistory,
+  recordSearchHistory,
   renameProject,
   requestTaskStop,
+  runDailyTerminalSummarySweep,
   saveLocalVaultCredential,
   searchMemoriesFts,
+  serializeTranscriptMessages,
   toggleJob,
   updateBot,
   updateJobRun,
+  updateProjectGovernance,
+  updateProjectLocation,
   updateProvider,
   updateSettings,
 } from './server/db';
 import {
+  getIntakeRecipient,
+  retryQueuedOnboardingEmailsInBackground,
+  submitFirstLaunchOnboarding,
+} from './server/mailer';
+import {
   BACKUPS_ROOT,
   deleteSkillFile,
+  getSuggestedLocationPresets,
   importSkillFilesPayload,
   importSkillPackages,
+  KNOWLEDGE_ROOT,
   listSkillFiles,
   listWorkspaceFiles,
+  MODELS_ROOT,
   readWorkspaceFile,
   resolveSandboxedPath,
   saveSkillFile,
@@ -60,7 +89,38 @@ import {
   writeWorkspaceFile,
 } from './server/sandbox';
 import { getBrowserStatus } from './server/browser';
-import { handleChatTurn, runScheduledRoutinePrompt, testProviderConnection } from './server/orchestrator';
+import { detectGpuProfile } from './server/gpu';
+import { ensureKnowledgeBases } from './server/knowledge';
+import {
+  createWorkspaceFolder,
+  CURATED_OPEN_SOURCE_LIBRARIES,
+  OPEN_SOURCE_LIBRARY_CATEGORIES,
+  downloadOpenSourceLibrary,
+  importFromCommonFolder,
+  importWorkspaceFilesPayload,
+  listCommonFolderFiles,
+  listCommonFolders,
+  listWorkspaceLibraries,
+  removeWorkspaceLibrary,
+  searchOpenSourceLibraries,
+} from './server/libraries';
+import {
+  getTerminalPoolSnapshot,
+  pruneProjectTerminalHistory,
+  purgeTerminalPool,
+  resetTerminalPool,
+  runInTerminalPool,
+  summarizeProjectTerminalHistory,
+} from './server/terminals';
+import { discoverLocalModels, importLocalModel } from './server/localModels';
+import {
+  executeTeamWorkSteps,
+  handleChatTurn,
+  runBulkProcess,
+  runScheduledRoutinePrompt,
+  startTeamWorkSession,
+  testProviderConnection,
+} from './server/orchestrator';
 import { buildZipFromDirectory } from './server/zip';
 import { validatePublicUrl } from './src/lib/routing';
 
@@ -72,6 +132,8 @@ const SHARED_UI_DIR = path.join(DESKTOP_BUNDLE_DIR, 'ui');
 async function startServer() {
   // Initialize SQLite WAL database & FTS5 tables on boot
   getDb();
+  ensureKnowledgeBases(true);
+  retryQueuedOnboardingEmailsInBackground();
 
   const app = express();
   app.use(express.json({ limit: '48mb' }));
@@ -79,16 +141,21 @@ async function startServer() {
   // --- Bootstrap ---
   app.get('/api/bootstrap', (_req, res) => {
     try {
+      const settings = getSettings();
       res.json({
         projects: listProjects(),
         bots: listBots(),
         providers: listProviders(),
+        modelPresets: getModelPresets(),
         vault: getLocalVaultStatus(),
         vaultPath: getLocalVaultPath(),
-        settings: getSettings(),
+        settings,
         jobs: listJobs(),
         skills: listSkillFiles(),
         skillsDir: SKILLS_ROOT,
+        modelsDir: MODELS_ROOT,
+        knowledgeDir: KNOWLEDGE_ROOT,
+        gpu: detectGpuProfile({ gpuMode: settings.gpu_mode }),
         plugins: listPlugins(),
         browser: getBrowserStatus(),
         memoryCount: countMemories(),
@@ -96,6 +163,14 @@ async function startServer() {
       });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load workspace state.' });
+    }
+  });
+
+  app.get('/api/model-presets', (_req, res) => {
+    try {
+      res.json({ presets: getModelPresets() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load model presets.' });
     }
   });
 
@@ -107,7 +182,7 @@ async function startServer() {
     }
   });
 
-  // --- Settings ---
+  // --- Settings & First-Launch Onboarding ---
   app.patch('/api/settings', (req, res) => {
     try {
       const updated = updateSettings(req.body ?? {});
@@ -117,14 +192,54 @@ async function startServer() {
     }
   });
 
+  app.get('/api/onboarding/status', (_req, res) => {
+    try {
+      const settings = getSettings();
+      res.json({
+        first_launch_completed: Boolean(settings.first_launch_completed),
+        recipient: getIntakeRecipient(),
+        submissions: listOnboardingSubmissions(10),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to check onboarding status.' });
+    }
+  });
+
+  app.post('/api/onboarding/submit', (req, res) => {
+    try {
+      const { submission } = submitFirstLaunchOnboarding(req.body ?? {}, { background: true });
+      const settings = getSettings();
+      res.status(201).json({ ok: true, submission, settings });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to save onboarding answers.' });
+    }
+  });
+
+  app.post('/api/onboarding/skip', (_req, res) => {
+    try {
+      const settings = updateSettings({
+        first_launch_completed: true,
+        first_launch_completed_at: new Date().toISOString(),
+      });
+      res.json({ ok: true, settings });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to skip onboarding.' });
+    }
+  });
+
   // --- Projects & Sandboxed Workspace Files ---
   app.get('/api/projects', (_req, res) => {
     res.json(listProjects());
   });
 
+  app.get('/api/project-location-presets', (_req, res) => {
+    res.json({ presets: getSuggestedLocationPresets() });
+  });
+
   app.post('/api/projects', (req, res) => {
     try {
-      const project = createProject(String(req.body?.name ?? ''));
+      const customPath = typeof req.body?.customPath === 'string' ? req.body.customPath : '';
+      const project = createProject(String(req.body?.name ?? ''), customPath);
       res.status(201).json(project);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Could not create project folder.' });
@@ -138,6 +253,50 @@ async function startServer() {
       res.json(updated);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Could not rename project.' });
+    }
+  });
+
+  app.patch('/api/projects/:id/location', (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const customPath = String(req.body?.customPath ?? '');
+      const rawMode = String(req.body?.mode ?? 'move').trim().toLowerCase();
+      const mode: 'move' | 'relink' | 'reset' =
+        rawMode === 'relink' ? 'relink' : rawMode === 'reset' ? 'reset' : 'move';
+      const updated = updateProjectLocation(id, customPath, mode);
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Could not update project folder location.' });
+    }
+  });
+
+  app.get('/api/projects/:id/delete-preview', (req, res) => {
+    try {
+      const preview = getProjectDeletionPreview(Number(req.params.id));
+      if (!preview) return res.status(404).json({ error: 'Project not found.' });
+      res.json(preview);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to inspect project.' });
+    }
+  });
+
+  app.delete('/api/projects/:id', (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const confirmPermanent = Boolean(req.body?.confirmPermanent);
+      const confirmName = typeof req.body?.confirmName === 'string' ? req.body.confirmName : '';
+      purgeTerminalPool(id);
+      const result = deleteProjectPermanently(id, { confirmPermanent, confirmName });
+      res.json({
+        ok: true,
+        ...result,
+        bots: listBots(),
+        jobs: listJobs(),
+        memoryCount: countMemories(),
+        settings: getSettings(),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete project permanently.' });
     }
   });
 
@@ -175,6 +334,191 @@ async function startServer() {
     }
   });
 
+  app.post('/api/projects/:id/folders', (req, res) => {
+    try {
+      const project = getProjectById(Number(req.params.id));
+      if (!project) return res.status(404).json({ error: 'Project not found.' });
+      const out = createWorkspaceFolder(project.workspace_path, String(req.body?.path ?? ''));
+      res.status(201).json({ ...out, files: listWorkspaceFiles(project.workspace_path) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create folder.' });
+    }
+  });
+
+  app.post('/api/projects/:id/import-files', (req, res) => {
+    try {
+      const project = getProjectById(Number(req.params.id));
+      if (!project) return res.status(404).json({ error: 'Project not found.' });
+      const files = Array.isArray(req.body?.files) ? req.body.files : [];
+      const destSubpath = typeof req.body?.destSubpath === 'string' ? req.body.destSubpath : '';
+      const extractZips = Boolean(req.body?.extractZips);
+      const out = importWorkspaceFilesPayload(project.workspace_path, files, { destSubpath, extractZips });
+      res.status(201).json({ ...out, files: listWorkspaceFiles(project.workspace_path, destSubpath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to import files.' });
+    }
+  });
+
+  app.get('/api/common-folders', (req, res) => {
+    try {
+      const alias = typeof req.query.alias === 'string' ? req.query.alias.trim() : '';
+      const subpath = typeof req.query.subpath === 'string' ? req.query.subpath : '';
+      const folders = listCommonFolders();
+      if (!alias) {
+        return res.json({ folders });
+      }
+      const entries = listCommonFolderFiles(alias, subpath);
+      res.json({ folders, alias, subpath, entries });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to read common folder.' });
+    }
+  });
+
+  app.post('/api/projects/:id/import-common', (req, res) => {
+    try {
+      const project = getProjectById(Number(req.params.id));
+      if (!project) return res.status(404).json({ error: 'Project not found.' });
+      const alias = String(req.body?.alias ?? '');
+      const relPath = String(req.body?.path ?? '');
+      const destSubpath = typeof req.body?.destSubpath === 'string' ? req.body.destSubpath : '';
+      const out = importFromCommonFolder(project.workspace_path, alias, relPath, destSubpath);
+      res.status(201).json({ ...out, files: listWorkspaceFiles(project.workspace_path, destSubpath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to import from common folder.' });
+    }
+  });
+
+  // --- Built-in Open-Source Library Manager ---
+  app.get('/api/libraries/search', async (req, res) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const ecoRaw = typeof req.query.ecosystem === 'string' ? req.query.ecosystem.toLowerCase() : 'all';
+      const eco = ecoRaw === 'npm' || ecoRaw === 'pypi' || ecoRaw === 'cdn' ? ecoRaw : 'all';
+      const results = await searchOpenSourceLibraries(q, eco);
+      res.json({ results });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Library search failed.' });
+    }
+  });
+
+  app.get('/api/projects/:id/libraries', (req, res) => {
+    try {
+      const project = getProjectById(Number(req.params.id));
+      if (!project) return res.status(404).json({ error: 'Project not found.' });
+      res.json({
+        installed: listWorkspaceLibraries(project.workspace_path),
+        catalog: CURATED_OPEN_SOURCE_LIBRARIES,
+        categories: OPEN_SOURCE_LIBRARY_CATEGORIES,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to load workspace libraries.' });
+    }
+  });
+
+  app.post('/api/projects/:id/libraries/download', async (req, res) => {
+    try {
+      const project = getProjectById(Number(req.params.id));
+      if (!project) return res.status(404).json({ error: 'Project not found.' });
+      const ecoRaw = String(req.body?.ecosystem ?? 'npm').trim().toLowerCase();
+      const ecosystem = ecoRaw === 'pypi' || ecoRaw === 'cdn' ? ecoRaw : 'npm';
+      const name = String(req.body?.name ?? '').trim();
+      const version = typeof req.body?.version === 'string' ? req.body.version.trim() : '';
+      const library = await downloadOpenSourceLibrary(project.workspace_path, { ecosystem, name, version });
+      res.status(201).json({
+        library,
+        installed: listWorkspaceLibraries(project.workspace_path),
+        files: listWorkspaceFiles(project.workspace_path),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to download open-source library.' });
+    }
+  });
+
+  app.delete('/api/projects/:id/libraries', (req, res) => {
+    try {
+      const project = getProjectById(Number(req.params.id));
+      if (!project) return res.status(404).json({ error: 'Project not found.' });
+      const ecoRaw = String(req.body?.ecosystem ?? req.query.ecosystem ?? 'npm').trim().toLowerCase();
+      const ecosystem = ecoRaw === 'pypi' || ecoRaw === 'cdn' ? ecoRaw : 'npm';
+      const name = String(req.body?.name ?? req.query.name ?? '').trim();
+      const installed = removeWorkspaceLibrary(project.workspace_path, ecosystem, name);
+      res.json({ ok: true, installed, files: listWorkspaceFiles(project.workspace_path) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to remove library.' });
+    }
+  });
+
+  // --- Bot 3-Terminal Pool & FIFO Queue ---
+  app.get('/api/projects/:id/terminals', (req, res) => {
+    try {
+      const project = getProjectById(Number(req.params.id));
+      if (!project) return res.status(404).json({ error: 'Project not found.' });
+      res.json(getTerminalPoolSnapshot(project.id));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to load terminal pool.' });
+    }
+  });
+
+  app.post('/api/projects/:id/terminals/run', async (req, res) => {
+    try {
+      const project = getProjectById(Number(req.params.id));
+      if (!project) return res.status(404).json({ error: 'Project not found.' });
+      const command = String(req.body?.command ?? '').trim();
+      const botName = typeof req.body?.botName === 'string' && req.body.botName.trim() ? req.body.botName.trim() : 'User';
+      const prefRaw = req.body?.preferredTerminal != null ? Number(req.body.preferredTerminal) : null;
+      const result = await runInTerminalPool({
+        projectId: project.id,
+        workspaceDir: project.workspace_path,
+        command,
+        botName,
+        preferredTerminal: prefRaw && Number.isFinite(prefRaw) ? prefRaw : null,
+      });
+      res.json(result);
+    } catch (err) {
+      const project = getProjectById(Number(req.params.id));
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Terminal command failed.',
+        snapshot: project ? getTerminalPoolSnapshot(project.id) : undefined,
+      });
+    }
+  });
+
+  app.post('/api/projects/:id/terminals/reset', (req, res) => {
+    try {
+      const project = getProjectById(Number(req.params.id));
+      if (!project) return res.status(404).json({ error: 'Project not found.' });
+      res.json(resetTerminalPool(project.id));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to reset terminals.' });
+    }
+  });
+
+  app.post('/api/projects/:id/terminals/summarize', (req, res) => {
+    try {
+      const project = getProjectById(Number(req.params.id));
+      if (!project) return res.status(404).json({ error: 'Project not found.' });
+      res.json(summarizeProjectTerminalHistory(project.id));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to summarize terminal history.' });
+    }
+  });
+
+  app.post('/api/projects/:id/terminals/prune', (req, res) => {
+    try {
+      const project = getProjectById(Number(req.params.id));
+      if (!project) return res.status(404).json({ error: 'Project not found.' });
+      const resPrune = pruneProjectTerminalHistory(project.id, {
+        olderThanDays: req.body?.olderThanDays !== undefined ? Number(req.body.olderThanDays) : 7,
+        previousBootsOnly: Boolean(req.body?.previousBootsOnly),
+        includeSummaries: Boolean(req.body?.includeSummaries),
+        clearAll: Boolean(req.body?.clearAll),
+      });
+      res.json(resPrune);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete old terminal history.' });
+    }
+  });
+
   // --- Bots ---
   app.get('/api/bots', (_req, res) => {
     res.json(listBots());
@@ -201,8 +545,14 @@ async function startServer() {
 
   app.delete('/api/bots/:id', (req, res) => {
     try {
-      deleteBot(Number(req.params.id));
-      res.json({ ok: true });
+      const stats = deleteBot(Number(req.params.id));
+      res.json({
+        ok: true,
+        ...stats,
+        bots: listBots(),
+        jobs: listJobs(),
+        memoryCount: countMemories(),
+      });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete agent.' });
     }
@@ -286,6 +636,25 @@ async function startServer() {
     }
   });
 
+  // --- Local Models (Drag-and-Drop GGUF / Modelfile + Runtime Discovery) ---
+  app.get('/api/local-models/discover', async (_req, res) => {
+    try {
+      const data = await discoverLocalModels();
+      res.json(data);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to scan local runtimes.' });
+    }
+  });
+
+  app.post('/api/local-models/import', async (req, res) => {
+    try {
+      const result = await importLocalModel(req.body ?? {});
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to register local model.' });
+    }
+  });
+
   // --- Chats & Messages ---
   app.get('/api/chats', (req, res) => {
     try {
@@ -294,7 +663,7 @@ async function startServer() {
       if (!botId || !projectId) return res.status(400).json({ error: 'botId and projectId are required.' });
       const activeChat = getOrCreateChat(botId, projectId, false);
       const threads = listChatsForBot(botId, projectId);
-      const messages = listMessages(activeChat.id);
+      const messages = serializeTranscriptMessages(listMessages(activeChat.id), botId);
       const activeTask = getRunningTaskForChat(activeChat.id);
       res.json({ activeChat, threads, messages, activeTask });
     } catch (err) {
@@ -317,17 +686,39 @@ async function startServer() {
   app.get('/api/chats/:chatId/messages', (req, res) => {
     try {
       const chatId = Number(req.params.chatId);
-      res.json({ messages: listMessages(chatId), activeTask: getRunningTaskForChat(chatId) });
+      const chat = getChatById(chatId);
+      res.json({
+        messages: serializeTranscriptMessages(listMessages(chatId), chat?.bot_id ?? null),
+        activeTask: getRunningTaskForChat(chatId),
+      });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to fetch messages.' });
+    }
+  });
+
+  app.get('/api/messages/:messageId/trace', (req, res) => {
+    try {
+      const messageId = Number(req.params.messageId);
+      if (!Number.isInteger(messageId) || messageId <= 0) {
+        return res.status(400).json({ error: 'Invalid messageId.' });
+      }
+      const peer = typeof req.query.peer === 'string' ? req.query.peer.trim() : null;
+      const details = getMessageTraceDetails(messageId, peer);
+      if (!details) {
+        return res.status(404).json({ error: 'Message not found.' });
+      }
+      res.json(details);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to load conversation trace.' });
     }
   });
 
   app.get('/api/chats/:chatId/tasks', (req, res) => {
     try {
       const chatId = Number(req.params.chatId);
+      const chat = getChatById(chatId);
       res.json({
-        messages: listMessages(chatId),
+        messages: serializeTranscriptMessages(listMessages(chatId), chat?.bot_id ?? null),
         activeTask: getRunningTaskForChat(chatId),
         tasks: listActiveTasks(chatId, 10),
         providers: listProviders(),
@@ -376,14 +767,270 @@ async function startServer() {
     }
   });
 
+  app.post('/api/bulk-process', async (req, res) => {
+    try {
+      const botIds = Array.isArray(req.body?.botIds) ? req.body.botIds.map(Number) : [];
+      const projectId = Number(req.body?.projectId);
+      const prompt = String(req.body?.prompt ?? '').trim();
+      const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
+      const saveToThreads = req.body?.saveToThreads !== false;
+      if (!projectId) return res.status(400).json({ error: 'projectId is required.' });
+      if (!prompt) return res.status(400).json({ error: 'Prompt cannot be empty.' });
+      if (botIds.length === 0) return res.status(400).json({ error: 'Select at least one agent for Bulk Process.' });
+
+      const result = await runBulkProcess({
+        botIds,
+        projectId,
+        prompt,
+        attachments,
+        saveToThreads,
+      });
+
+      res.json({
+        ...result,
+        providers: listProviders(),
+        bots: listBots(),
+        memoryCount: countMemories(),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Bulk Process run failed.' });
+    }
+  });
+
+  // --- Phase 2: Project Leader Governance, Scoped Helper & Team Work (Bot-to-Bot Conversations) ---
+  app.get('/api/projects/:id/governance', (req, res) => {
+    try {
+      const projectId = Number(req.params.id);
+      if (!projectId) return res.status(400).json({ error: 'Invalid project ID.' });
+      res.json({
+        governance: getProjectGovernance(projectId),
+        latestTeamWork: getLatestProjectTeamWorkRun(projectId),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to load project governance.' });
+    }
+  });
+
+  app.put('/api/projects/:id/governance', (req, res) => {
+    try {
+      const projectId = Number(req.params.id);
+      if (!projectId) return res.status(400).json({ error: 'Invalid project ID.' });
+      const governance = updateProjectGovernance(projectId, req.body ?? {});
+      res.json({
+        governance,
+        latestTeamWork: getLatestProjectTeamWorkRun(projectId),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update project governance.' });
+    }
+  });
+
+  app.get('/api/projects/:id/team-work', (req, res) => {
+    try {
+      const projectId = Number(req.params.id);
+      if (!projectId) return res.status(400).json({ error: 'Invalid project ID.' });
+      const latest = getLatestProjectTeamWorkRun(projectId);
+      const chatId = latest ? latest.chat_id : null;
+      const chat = chatId ? getChatById(chatId) : null;
+      res.json({
+        run: latest,
+        governance: getProjectGovernance(projectId),
+        messages: chatId ? serializeTranscriptMessages(listMessages(chatId), chat?.bot_id ?? null) : [],
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to load Team Work session.' });
+    }
+  });
+
+  app.post('/api/team-work/start', async (req, res) => {
+    try {
+      const projectId = Number(req.body?.projectId);
+      const chatId = Number(req.body?.chatId || 0);
+      const activeBotId = Number(req.body?.botId || 0);
+      const goal = String(req.body?.goal ?? '').trim();
+      const maxTurns = Number(req.body?.maxTurns ?? 4);
+      const autoRun = req.body?.autoRun !== false;
+      if (!projectId) return res.status(400).json({ error: 'projectId is required.' });
+      if (!goal) return res.status(400).json({ error: 'Team Work goal cannot be empty.' });
+
+      const targetChat = chatId > 0
+        ? { id: chatId }
+        : getOrCreateChat(activeBotId || listBots()[0]?.id || 1, projectId, false);
+
+      const result = await startTeamWorkSession({
+        projectId,
+        chatId: targetChat.id,
+        goal,
+        maxTurns,
+        stepByStep: !autoRun,
+      });
+
+      res.json({
+        ...result,
+        bots: listBots(),
+        providers: listProviders(),
+        memoryCount: countMemories(),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to start Team Work session.' });
+    }
+  });
+
+  app.post('/api/team-work/:runId/control', async (req, res) => {
+    try {
+      const runId = Number(req.params.runId);
+      const rawAction = String(req.body?.action ?? '').trim().toLowerCase();
+      if (!runId) return res.status(400).json({ error: 'Invalid runId.' });
+
+      if (rawAction === 'step') {
+        const current = getTeamWorkRun(runId);
+        if (!current) return res.status(404).json({ error: 'Team Work run not found.' });
+        if (current.status === 'paused') {
+          controlTeamWorkRun(runId, 'resume');
+        }
+        const out = await executeTeamWorkSteps(runId, { maxStepsToRun: 1 });
+        const pausedAfterStep = out.run.status === 'running' ? controlTeamWorkRun(runId, 'pause') || out.run : out.run;
+        return res.json({
+          run: pausedAfterStep,
+          messages: out.messages,
+          governance: out.governance,
+          bots: listBots(),
+        });
+      }
+
+      const action: 'pause' | 'resume' | 'stop' =
+        rawAction === 'pause' ? 'pause' : rawAction === 'resume' ? 'resume' : 'stop';
+      const updated = controlTeamWorkRun(runId, action);
+      if (!updated) return res.status(404).json({ error: 'Team Work run not found.' });
+
+      if (action === 'resume' && updated.status === 'running') {
+        const out = await executeTeamWorkSteps(runId, { maxStepsToRun: 6 });
+        return res.json({
+          ...out,
+          bots: listBots(),
+        });
+      }
+
+      res.json({
+        run: updated,
+        messages: listMessages(updated.chat_id),
+        governance: getProjectGovernance(updated.project_id),
+        bots: listBots(),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to control Team Work session.' });
+    }
+  });
+
+  // --- Phase 3: Global Workspace Search (Chats, Files, FTS5 Memories) ---
+  app.get('/api/global-search', (req, res) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      const rawPid = typeof req.query.projectId === 'string' ? req.query.projectId.trim() : '';
+      const projectId = rawPid && Number.isFinite(Number(rawPid)) ? Number(rawPid) : null;
+      res.json(globalSearchWorkspace(q, projectId));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Global search failed.' });
+    }
+  });
+
   // --- Long-Term Semantic Memory (SQLite FTS5) ---
+  app.get('/api/memories/distribution', (_req, res) => {
+    try {
+      res.json(getMemoryFtsDistribution());
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to compute memory distribution.' });
+    }
+  });
+
+  app.get('/api/projects/:id/metrics', (req, res) => {
+    try {
+      const projectId = Number(req.params.id);
+      if (!Number.isInteger(projectId) || projectId <= 0) {
+        return res.status(400).json({ error: 'Invalid project ID.' });
+      }
+      const daysParam = typeof req.query.days === 'string' ? req.query.days.trim().toLowerCase() : '30';
+      const days = daysParam === 'all' || daysParam === '0' ? null : Math.max(1, Math.min(365, Number(daysParam) || 30));
+      const rawBotId = typeof req.query.botId === 'string' ? req.query.botId.trim() : '';
+      const botId = rawBotId && Number.isFinite(Number(rawBotId)) && Number(rawBotId) > 0 ? Number(rawBotId) : null;
+      return res.json(getProjectAgentMetrics(projectId, { days, botId }));
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to load agent metrics.' });
+    }
+  });
+
   app.get('/api/memories', (req, res) => {
     try {
       const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-      const items = q ? searchMemoriesFts(q, 30) : listMemories(50);
-      res.json({ memories: items, total: countMemories() });
+      const rawPid = typeof req.query.projectId === 'string' ? req.query.projectId.trim() : '';
+      let projectId: number | undefined;
+      if (rawPid === 'global' || rawPid === '0') {
+        projectId = 0;
+      } else if (rawPid && Number.isFinite(Number(rawPid))) {
+        projectId = Number(rawPid);
+      }
+      const items = q ? searchMemoriesFts(q, 30, projectId) : listMemories(50, projectId);
+      if (q && req.query.record !== '0' && req.query.record !== 'false') {
+        try {
+          recordSearchHistory('memory', q, {
+            projectId: projectId && projectId > 0 ? projectId : null,
+            resultCount: items.length,
+          });
+        } catch {
+          // non-fatal
+        }
+      }
+      res.json({ memories: items, total: countMemories(), distribution: getMemoryFtsDistribution() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to search memories.' });
+    }
+  });
+
+  // --- Search History (View & Delete Old Search History) ---
+  app.get('/api/search-history', (req, res) => {
+    try {
+      const scope = typeof req.query.scope === 'string' ? req.query.scope.trim() : null;
+      const rawPid = typeof req.query.projectId === 'string' ? req.query.projectId.trim() : '';
+      const projectId = rawPid && Number.isFinite(Number(rawPid)) ? Number(rawPid) : null;
+      const limit = req.query.limit ? Number(req.query.limit) : 60;
+      res.json({ entries: listSearchHistory({ scope, projectId, limit }) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to load search history.' });
+    }
+  });
+
+  app.post('/api/search-history', (req, res) => {
+    try {
+      const scope = String(req.body?.scope ?? 'memory');
+      const query = String(req.body?.query ?? '');
+      const projectId = req.body?.projectId ? Number(req.body.projectId) : null;
+      const resultCount = req.body?.resultCount !== undefined ? Number(req.body.resultCount) : 0;
+      const entry = recordSearchHistory(scope, query, { projectId, resultCount });
+      res.status(201).json({ entry });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to record search history.' });
+    }
+  });
+
+  app.delete('/api/search-history/:id', (req, res) => {
+    try {
+      const deleted = deleteSearchHistoryEntry(Number(req.params.id));
+      res.json({ ok: true, deleted });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete search entry.' });
+    }
+  });
+
+  app.post('/api/search-history/prune', (req, res) => {
+    try {
+      const olderThanDays = req.body?.olderThanDays !== undefined ? Number(req.body.olderThanDays) : 7;
+      const scope = typeof req.body?.scope === 'string' ? req.body.scope : null;
+      const projectId = req.body?.projectId ? Number(req.body.projectId) : null;
+      const clearAll = Boolean(req.body?.clearAll);
+      const out = pruneOldSearchHistory({ olderThanDays, scope, projectId, clearAll });
+      res.json({ ok: true, ...out, entries: listSearchHistory({ scope, projectId, limit: 60 }) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete old search history.' });
     }
   });
 
@@ -395,7 +1042,7 @@ async function startServer() {
         req.body?.project_id ? Number(req.body.project_id) : null,
         req.body?.bot_id ? Number(req.body.bot_id) : null,
       );
-      res.status(201).json({ memory: item, total: countMemories() });
+      res.status(201).json({ memory: item, total: countMemories(), distribution: getMemoryFtsDistribution() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to save memory.' });
     }
@@ -404,7 +1051,7 @@ async function startServer() {
   app.delete('/api/memories/:id', (req, res) => {
     try {
       deleteMemory(Number(req.params.id));
-      res.json({ ok: true, total: countMemories() });
+      res.json({ ok: true, total: countMemories(), distribution: getMemoryFtsDistribution() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete memory.' });
     }
@@ -595,8 +1242,25 @@ async function startServer() {
     }
   });
 
-  // Lightweight background scheduler loop (checks due jobs every 60s)
+  // Summarize previous app launch terminal history into bullet points on every fresh launch & daily rollover
+  let lastTerminalSweepDay = new Date().toISOString().slice(0, 10);
+  try {
+    runDailyTerminalSummarySweep(lastTerminalSweepDay);
+  } catch {
+    // Non-fatal on boot
+  }
+
+  // Lightweight background scheduler loop (checks due jobs + daily terminal summary rollover every 60s)
   const schedulerInterval = setInterval(async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    if (today !== lastTerminalSweepDay) {
+      lastTerminalSweepDay = today;
+      try {
+        runDailyTerminalSummarySweep(today);
+      } catch {
+        // Retry next tick if DB busy
+      }
+    }
     const now = Date.now();
     const dueJobs = listJobs().filter((j) => j.enabled && Date.parse(j.next_run_at) <= now);
     for (const job of dueJobs) {

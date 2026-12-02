@@ -22,10 +22,20 @@ lightpanda.exe
 api_keys.md
 .vault.key
 vault.enc.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
 
-# OS & logs
+# Packaging & release artifacts
+flatpak-stage/
+*.flatpak
+*.AppImage
+
+# OS, IDEs & logs
 .DS_Store
 Thumbs.db
 *.log
-.aistudio/
+.vscode/
+.idea/
 .playwright-cli/

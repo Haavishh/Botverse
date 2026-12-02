@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { SkillFile, WorkspaceFileEntry } from '../src/types/botverse';
 import { extractZipEntries, MAX_ZIP_ARCHIVE_BYTES, MAX_ZIP_SINGLE_FILE_BYTES } from './zip';
@@ -7,12 +8,16 @@ export const DATA_ROOT = path.resolve(process.cwd(), 'botverse_data');
 export const WORKSPACES_ROOT = path.join(DATA_ROOT, 'workspaces');
 export const SKILLS_ROOT = path.join(DATA_ROOT, 'skills');
 export const BACKUPS_ROOT = path.join(DATA_ROOT, 'backups');
+export const MODELS_ROOT = path.join(DATA_ROOT, 'models');
+export const KNOWLEDGE_ROOT = path.join(DATA_ROOT, 'knowledge');
 
 export function ensureDataDirectories(): void {
   fs.mkdirSync(DATA_ROOT, { recursive: true });
   fs.mkdirSync(WORKSPACES_ROOT, { recursive: true });
   fs.mkdirSync(SKILLS_ROOT, { recursive: true });
   fs.mkdirSync(BACKUPS_ROOT, { recursive: true });
+  fs.mkdirSync(MODELS_ROOT, { recursive: true });
+  fs.mkdirSync(KNOWLEDGE_ROOT, { recursive: true });
 }
 
 /**
@@ -47,12 +52,317 @@ export function resolveSandboxedPath(baseDir: string, requestedPath: string): st
   return resolved;
 }
 
-export function ensureProjectWorkspace(folderName: string): string {
+export const PROJECT_MANIFEST_FILE = '.botverse-project.json';
+
+export interface ProjectFolderManifest {
+  app: 'Botverse';
+  version: 1;
+  projectId: number;
+  name: string;
+  folderName: string;
+  updatedAt: string;
+}
+
+export function normalizeDroppedFolderPath(rawInput: string): string {
+  let raw = String(rawInput || '').trim();
+  if (!raw) throw new Error('Folder path is required.');
+  if (raw.includes('\0')) {
+    throw new Error('Invalid folder path: null bytes are not permitted.');
+  }
+  // Strip surrounding quotes if pasted from terminal/file manager
+  if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
+    raw = raw.slice(1, -1).trim();
+  }
+  // Support file:// URIs from OS drag-and-drop (take first line if multi-line uri-list)
+  const firstLine = raw.split(/\r?\n/).find((line) => line.trim() && !line.trim().startsWith('#')) || raw;
+  raw = firstLine.trim();
+  if (/^file:\/\//i.test(raw)) {
+    try {
+      const parsed = new URL(raw);
+      raw = decodeURIComponent(parsed.pathname);
+      if (process.platform === 'win32' && /^\/[a-zA-Z]:/.test(raw)) {
+        raw = raw.slice(1);
+      }
+    } catch {
+      raw = raw.replace(/^file:\/\//i, '');
+    }
+  }
+  if (raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\')) {
+    raw = path.join(os.homedir(), raw.slice(1));
+  }
+  return path.resolve(raw);
+}
+
+const FORBIDDEN_SYSTEM_PREFIXES = [
+  '/bin',
+  '/sbin',
+  '/usr',
+  '/etc',
+  '/var/lib',
+  '/var/run',
+  '/sys',
+  '/proc',
+  '/dev',
+  '/boot',
+  '/lib',
+  '/lib64',
+  '/root',
+  '/System',
+  '/Library',
+  '/Applications',
+];
+
+export function isForbiddenProjectDir(absPath: string): boolean {
+  const resolved = path.resolve(absPath);
+  const parsed = path.parse(resolved);
+  // Filesystem root (/, C:\)
+  if (resolved === parsed.root) return true;
+
+  const home = path.resolve(os.homedir());
+  const cwd = path.resolve(process.cwd());
+  const exactBlocked = new Set([
+    home,
+    cwd,
+    path.resolve(DATA_ROOT),
+    path.resolve(WORKSPACES_ROOT),
+    path.resolve(SKILLS_ROOT),
+    path.resolve(BACKUPS_ROOT),
+    path.resolve(MODELS_ROOT),
+    path.resolve(KNOWLEDGE_ROOT),
+  ]);
+  if (exactBlocked.has(resolved)) return true;
+
+  // Never allow placing a project inside internal non-workspace app dirs (skills/backups/models/knowledge)
+  for (const internalDir of [SKILLS_ROOT, BACKUPS_ROOT, MODELS_ROOT, KNOWLEDGE_ROOT]) {
+    const normInternal = path.resolve(internalDir);
+    if (resolved.startsWith(normInternal + path.sep)) return true;
+  }
+
+  for (const prefix of FORBIDDEN_SYSTEM_PREFIXES) {
+    if (resolved === prefix || resolved.startsWith(prefix + '/')) {
+      return true;
+    }
+  }
+  if (process.platform === 'win32') {
+    const lower = resolved.toLowerCase();
+    if (
+      lower === 'c:\\windows' ||
+      lower.startsWith('c:\\windows\\') ||
+      lower === 'c:\\program files' ||
+      lower.startsWith('c:\\program files\\') ||
+      lower === 'c:\\program files (x86)' ||
+      lower.startsWith('c:\\program files (x86)\\')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function readProjectManifest(workspaceDir: string): ProjectFolderManifest | null {
+  try {
+    const manifestPath = path.join(path.resolve(workspaceDir), PROJECT_MANIFEST_FILE);
+    if (!fs.existsSync(manifestPath)) return null;
+    const raw = fs.readFileSync(manifestPath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<ProjectFolderManifest>;
+    if (parsed && parsed.app === 'Botverse' && typeof parsed.projectId === 'number') {
+      return {
+        app: 'Botverse',
+        version: 1,
+        projectId: Number(parsed.projectId),
+        name: String(parsed.name || ''),
+        folderName: String(parsed.folderName || path.basename(workspaceDir)),
+        updatedAt: String(parsed.updatedAt || ''),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeProjectManifest(
+  workspaceDir: string,
+  meta: { projectId: number; name: string; folderName: string },
+): void {
+  const dir = path.resolve(workspaceDir);
+  fs.mkdirSync(dir, { recursive: true });
+  const manifest: ProjectFolderManifest = {
+    app: 'Botverse',
+    version: 1,
+    projectId: Number(meta.projectId),
+    name: String(meta.name || ''),
+    folderName: String(meta.folderName || path.basename(dir)),
+    updatedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(path.join(dir, PROJECT_MANIFEST_FILE), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+}
+
+export function ensureProjectWorkspace(folderName: string, customPath?: string | null): string {
   ensureDataDirectories();
   const safeFolder = sanitizeFolderName(folderName);
+  if (customPath && String(customPath).trim()) {
+    const resolved = normalizeDroppedFolderPath(String(customPath));
+    if (isForbiddenProjectDir(resolved)) {
+      throw new Error('Selected project folder location is restricted. Choose a regular subfolder inside your user directories.');
+    }
+    fs.mkdirSync(resolved, { recursive: true });
+    return resolved;
+  }
   const dir = resolveSandboxedPath(WORKSPACES_ROOT, safeFolder);
   fs.mkdirSync(dir, { recursive: true });
   return dir;
+}
+
+export function resolveDedicatedProjectFolder(
+  folderName: string,
+  customLocationInput: string,
+  options: { mode?: 'create' | 'move' | 'relink'; projectId?: number } = {},
+): string {
+  const mode = options.mode ?? 'create';
+  const safeFolder = sanitizeFolderName(folderName);
+  const dropped = normalizeDroppedFolderPath(customLocationInput);
+
+  if (mode === 'relink') {
+    if (isForbiddenProjectDir(dropped)) {
+      throw new Error('Cannot link a project directly to a system, root, or home directory.');
+    }
+    fs.mkdirSync(dropped, { recursive: true });
+    return dropped;
+  }
+
+  // If user dropped a folder whose name already matches the project folder and is empty or belongs to this project, use it directly;
+  // otherwise create a dedicated isolated subfolder inside the dropped parent directory so every project has its own separate folder.
+  let candidate = dropped;
+  const baseMatches = path.basename(dropped).toLowerCase() === safeFolder.toLowerCase();
+  const existingManifest = fs.existsSync(dropped) ? readProjectManifest(dropped) : null;
+  const ownsDropped =
+    existingManifest !== null && options.projectId !== undefined && existingManifest.projectId === options.projectId;
+  const droppedIsEmptyOrMissing =
+    !fs.existsSync(dropped) ||
+    (fs.statSync(dropped).isDirectory() && fs.readdirSync(dropped).filter((n) => n !== PROJECT_MANIFEST_FILE).length === 0);
+
+  if (!(baseMatches && (ownsDropped || droppedIsEmptyOrMissing))) {
+    candidate = path.join(dropped, safeFolder);
+  }
+
+  if (isForbiddenProjectDir(candidate)) {
+    throw new Error('Cannot place a project folder inside a protected system directory. Pick another location.');
+  }
+  // Ensure parent is not a forbidden OS system directory either
+  const parent = path.dirname(candidate);
+  for (const prefix of FORBIDDEN_SYSTEM_PREFIXES) {
+    if (parent === prefix || parent.startsWith(prefix + '/')) {
+      throw new Error('Cannot create a project folder inside a protected system directory.');
+    }
+  }
+  return candidate;
+}
+
+export function moveProjectWorkspaceDir(oldPath: string, newPath: string): void {
+  const src = path.resolve(oldPath);
+  const dst = path.resolve(newPath);
+  if (src === dst) return;
+  if (isForbiddenProjectDir(dst)) {
+    throw new Error('Destination folder is restricted.');
+  }
+  if (dst.startsWith(src + path.sep)) {
+    throw new Error('Cannot move a project folder inside itself.');
+  }
+  if (src.startsWith(dst + path.sep)) {
+    throw new Error('Cannot move a project folder onto its own parent directory.');
+  }
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  if (!fs.existsSync(src)) {
+    fs.mkdirSync(dst, { recursive: true });
+    return;
+  }
+  if (fs.existsSync(dst)) {
+    const existing = fs.readdirSync(dst);
+    if (existing.length > 0) {
+      throw new Error(`Destination folder "${dst}" already exists and is not empty.`);
+    }
+    fs.rmdirSync(dst);
+  }
+  try {
+    fs.renameSync(src, dst);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EXDEV') {
+      fs.cpSync(src, dst, { recursive: true, force: true });
+      fs.rmSync(src, { recursive: true, force: true });
+    } else {
+      throw err;
+    }
+  }
+}
+
+export function countWorkspaceDiskEntries(workspaceDir: string): { fileCount: number; folderCount: number; exists: boolean } {
+  const root = path.resolve(workspaceDir);
+  if (!fs.existsSync(root)) return { fileCount: 0, folderCount: 0, exists: false };
+  let fileCount = 0;
+  let folderCount = 0;
+  const maxNodes = 4000;
+  let seen = 0;
+
+  const walk = (dir: string, depth: number) => {
+    if (depth > 10 || seen >= maxNodes) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (seen >= maxNodes) break;
+      if (entry.name === PROJECT_MANIFEST_FILE) continue;
+      if (entry.isSymbolicLink()) continue;
+      seen += 1;
+      if (entry.isDirectory()) {
+        folderCount += 1;
+        walk(path.join(dir, entry.name), depth + 1);
+      } else {
+        fileCount += 1;
+      }
+    }
+  };
+  walk(root, 0);
+  return { fileCount, folderCount, exists: true };
+}
+
+export function permanentlyDeleteProjectDir(workspaceDir: string, expectedProjectId?: number): { deleted: boolean; path: string } {
+  const target = path.resolve(workspaceDir);
+  if (isForbiddenProjectDir(target)) {
+    throw new Error('Safety guard blocked deleting a protected root or system directory.');
+  }
+  if (!fs.existsSync(target)) {
+    return { deleted: false, path: target };
+  }
+  const lstat = fs.lstatSync(target);
+  if (lstat.isSymbolicLink()) {
+    throw new Error('Safety guard blocked recursively deleting a symbolic link.');
+  }
+  const manifest = readProjectManifest(target);
+  if (manifest && expectedProjectId !== undefined && manifest.projectId !== expectedProjectId) {
+    throw new Error('Safety guard blocked deletion: folder manifest belongs to a different project.');
+  }
+  fs.rmSync(target, { recursive: true, force: true });
+  return { deleted: !fs.existsSync(target), path: target };
+}
+
+export function getSuggestedLocationPresets(): { id: string; label: string; path: string; exists: boolean }[] {
+  ensureDataDirectories();
+  const home = os.homedir();
+  const candidates = [
+    { id: 'default', label: 'Default Workspaces', path: WORKSPACES_ROOT },
+    { id: 'desktop', label: 'Desktop', path: path.join(home, 'Desktop') },
+    { id: 'documents', label: 'Documents', path: path.join(home, 'Documents') },
+    { id: 'downloads', label: 'Downloads', path: path.join(home, 'Downloads') },
+  ];
+  return candidates.map((c) => ({
+    ...c,
+    exists: fs.existsSync(c.path),
+  }));
 }
 
 export function listWorkspaceFiles(workspaceDir: string, subPath = ''): WorkspaceFileEntry[] {

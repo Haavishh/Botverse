@@ -7,6 +7,7 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -16,34 +17,72 @@ from plugins import fetch_public_url_text, validate_public_url
 _VERSION_CACHE: dict[str, str] = {}
 
 
+def _is_windows() -> bool:
+    return os.name == "nt" or sys.platform == "win32" or platform.system() == "Windows"
+
+
+def _win_no_window_kwargs() -> dict[str, Any]:
+    if _is_windows():
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    return {}
+
+
 def _is_executable_file(candidate: Path) -> bool:
     try:
         if not candidate.is_file():
             return False
-        if platform.system() != "Windows":
+        if not _is_windows():
             return os.access(candidate, os.X_OK)
         return True
     except OSError:
         return False
 
 
+def _build_subprocess_cmd(binary_path: str, args: list[str]) -> list[str]:
+    if _is_windows() and Path(binary_path).suffix.lower() in (".cmd", ".bat"):
+        comspec = os.environ.get("ComSpec") or os.environ.get("COMSPEC") or "cmd.exe"
+        return [comspec, "/c", binary_path, *args]
+    return [binary_path, *args]
+
+
 def find_lightpanda_binary() -> str | None:
-    bin_name = "lightpanda.exe" if platform.system() == "Windows" else "lightpanda"
+    bin_names = ("lightpanda.exe", "lightpanda.cmd", "lightpanda.bat") if _is_windows() else ("lightpanda",)
     env_path = os.environ.get("LIGHTPANDA_PATH", "").strip()
     if env_path:
         p = Path(env_path).expanduser()
-        return str(p) if _is_executable_file(p) else None
+        if _is_executable_file(p):
+            return str(p)
+        if _is_windows() and p.suffix.lower() not in (".exe", ".cmd", ".bat"):
+            for ext in (".exe", ".cmd", ".bat"):
+                alt = Path(f"{p}{ext}")
+                if _is_executable_file(alt):
+                    return str(alt)
+        return None
 
-    candidates: list[Path] = [
-        get_config_dir() / "bin" / bin_name,
-        Path.cwd() / "botverse_data" / "bin" / bin_name,
-        Path.home() / ".local" / "bin" / bin_name,
-        Path("/usr/local/bin/lightpanda"),
-        Path("/usr/bin/lightpanda"),
-    ]
-    which_hit = shutil.which("lightpanda")
-    if which_hit:
-        candidates.append(Path(which_hit))
+    search_dirs: list[Path] = [Path(__file__).resolve().parent]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        search_dirs.append(Path(meipass))
+    search_dirs.extend(
+        [
+            get_config_dir() / "bin",
+            Path.cwd() / "botverse_data" / "bin",
+            Path.home() / ".local" / "bin",
+        ]
+    )
+
+    candidates: list[Path] = []
+    for base_dir in search_dirs:
+        for name in bin_names:
+            candidates.append(base_dir / name)
+
+    if not _is_windows():
+        candidates.extend([Path("/usr/local/bin/lightpanda"), Path("/usr/bin/lightpanda")])
+
+    for name in bin_names:
+        which_hit = shutil.which(name)
+        if which_hit:
+            candidates.append(Path(which_hit))
 
     for candidate in candidates:
         if _is_executable_file(candidate):
@@ -65,12 +104,13 @@ def get_browser_status() -> dict[str, Any]:
     if not version:
         try:
             proc = subprocess.run(
-                [binary_path, "version"],
+                _build_subprocess_cmd(binary_path, ["version"]),
                 capture_output=True,
                 text=True,
                 timeout=2.5,
                 shell=False,
                 check=False,
+                **_win_no_window_kwargs(),
             )
             version = (proc.stdout or "").strip()[:80] or "unknown"
         except Exception:
@@ -150,13 +190,14 @@ def browse_with_virtual_browser(
 
     env = {**os.environ, "LIGHTPANDA_DISABLE_TELEMETRY": "true"}
     proc = subprocess.run(
-        args,
+        _build_subprocess_cmd(binary_path, args),
         capture_output=True,
         text=True,
         timeout=(clamped_timeout / 1000.0) + 4.0,
         shell=False,
         env=env,
         check=False,
+        **_win_no_window_kwargs(),
     )
     stdout = (proc.stdout or "").strip()
     if proc.returncode != 0 and not stdout.startswith("{"):

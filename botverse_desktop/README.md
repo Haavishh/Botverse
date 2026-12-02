@@ -11,7 +11,8 @@ Lightweight, local-first multi-agent AI workspace engineered for Linux (GTK3 + W
 - **API Keys:** Stored locally in `~/.config/Botverse/api_keys.md` (`0600` owner-only, excluded from SQLite backups). Edit through **Settings → API Keys** or directly in `api_keys.md`.
 - **Workspaces:** Isolated project folders under `~/BotverseWorkspace/<Project>/` (or `$BOTVERSE_WORKSPACE_DIR`).
 - **Notifications:** OS-native alerts via `notify-send` (Linux), `osascript` (macOS), or PowerShell (Windows) with zero extra Python RAM or dbus wheel dependencies.
-- **Intel HD Graphics Compatibility:** Automatically disables WebKit2GTK DMA-BUF/hardware compositing on Linux before launching the window to prevent black screens on older GPUs.
+- **Integrated GPU Acceleration:** Automatically detects integrated GPUs (Intel Iris/UHD, AMD Radeon APU, Apple Metal, plus safe GL fallback on legacy Intel HD 3000/4000), pins hybrid laptops to the iGPU (`DRI_PRIME=0`), enables VA-API & WebKit2GTK hardware compositing, tunes local AI GPU layer offloading, and lets you switch `Auto / Hardware / Software` in **Settings → General**.
+- **Local Models & Per-Bot APIs:** Drag and drop `.gguf` or Ollama `Modelfile` files directly into chat or **Settings → API Keys**, scan running Ollama / `llama.cpp` endpoints, and assign a dedicated API or local model to each bot.
 
 ## Quick Start on Debian XFCE
 ```bash
