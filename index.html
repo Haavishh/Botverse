@@ -1,21 +1,935 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Botverse — Local-First Multi-Agent AI Workspace</title>
-    <meta name="description" content="A lightweight, local-first multi-agent AI workspace with SQLite FTS5 memory, strict free-tier provider routing, sandboxed workspace tools, and procedural 2D SVG agent avatars." />
-    <meta property="og:title" content="Botverse — Local-First Multi-Agent AI Workspace" />
-    <meta property="og:description" content="A lightweight, local-first multi-agent AI workspace with SQLite FTS5 memory, strict free-tier provider routing, sandboxed workspace tools, and procedural 2D SVG agent avatars." />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Botverse</title>
+    <meta name="description" content="Botverse — Lightweight local-first multi-agent AI workspace with isolated project folders, SQLite FTS5 memory, and procedural SVG avatars." />
+    <meta property="og:title" content="Botverse" />
+    <meta property="og:description" content="Lightweight local-first multi-agent AI workspace with isolated project folders, SQLite FTS5 memory, and procedural SVG avatars." />
     <meta property="og:type" content="website" />
-    <meta name="twitter:card" content="summary_large_image" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=Plus+Jakarta+Sans:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=Plus+Jakarta+Sans:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='4' width='56' height='56' rx='15' fill='%23181a1f' stroke='%23333844' stroke-width='2'/%3E%3Crect x='11' y='13' width='42' height='32' rx='9' fill='%230b0f13' stroke='%233b4250' stroke-width='1.6'/%3E%3Cpath d='M22 29 H42' stroke='%2352c88a' stroke-opacity='0.45' stroke-width='2' stroke-linecap='round'/%3E%3Cpath d='M22 29 L32 21 L42 29' fill='none' stroke='%2360a5fa' stroke-opacity='0.55' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Crect x='18' y='25' width='8' height='8' rx='2.5' fill='%2352c88a'/%3E%3Crect x='38' y='25' width='8' height='8' rx='2.5' fill='%2352c88a'/%3E%3Ccircle cx='32' cy='21' r='2.7' fill='%2360a5fa'/%3E%3Crect x='28' y='50' width='8' height='2.6' rx='1.3' fill='%2352c88a'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="./styles.css" />
   </head>
-  <body class="bg-[#f7f6f2] text-[#1c1d21] dark:bg-[#121316] dark:text-[#e4e5e9] antialiased selection:bg-[#5b8af5]/25">
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+  <body>
+    <div id="app" class="app-shell">
+      <!-- Mobile backdrop for slide-over drawers -->
+      <div id="mobile-backdrop" class="mobile-backdrop hidden" aria-hidden="true"></div>
+
+      <!-- Left Navigation Rail -->
+      <aside id="left-rail" class="left-rail" aria-label="Workspace and Agent Roster">
+        <div class="rail-header">
+          <div class="brand-lockup">
+            <svg class="brand-logo" viewBox="0 0 64 64" width="22" height="22" role="img" aria-label="Botverse logo">
+              <rect x="4" y="4" width="56" height="56" rx="15" class="brand-logo-chassis" stroke-width="2.4" />
+              <rect x="11" y="13" width="42" height="32" rx="9" class="brand-logo-visor" stroke-width="1.8" />
+              <path d="M22 29 H42" stroke="#52C88A" stroke-opacity="0.48" stroke-width="2.2" stroke-linecap="round" />
+              <path d="M22 29 L32 21 L42 29" fill="none" stroke="#60A5FA" stroke-opacity="0.6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+              <rect x="18" y="25" width="8" height="8" rx="2.5" fill="#52C88A" />
+              <rect x="38" y="25" width="8" height="8" rx="2.5" fill="#52C88A" />
+              <circle cx="32" cy="21" r="2.8" fill="#60A5FA" />
+              <rect x="28" y="50" width="8" height="2.8" rx="1.4" fill="#52C88A" />
+            </svg>
+            <span class="brand-name">Botverse</span>
+          </div>
+          <div class="rail-header-actions">
+            <button id="btn-quick-new-chat" class="btn-icon" title="New conversation (Ctrl+K)" aria-label="New conversation">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+            <button id="btn-collapse-left-rail" class="btn-icon desktop-collapse-btn" type="button" title="Collapse sidebar (compact bot row)" aria-label="Collapse left sidebar" aria-expanded="true">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m15 9-3 3 3 3"/></svg>
+            </button>
+            <button id="btn-close-left-rail" class="btn-icon mobile-only" type="button" title="Close sidebar" aria-label="Close left sidebar">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="rail-search-wrap" class="rail-search-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="input-agent-search" type="search" class="rail-search" placeholder="Search agents..." autocomplete="off" aria-label="Search agents" aria-controls="agent-search-panel" />
+          <button id="btn-clear-agent-search" class="rail-search-clear hidden" type="button" title="Clear search" aria-label="Clear agent search">×</button>
+          <kbd id="kbd-agent-search" class="kbd-hint" title="Focus agent search (Ctrl+K)">Ctrl+K</kbd>
+        </div>
+        <div id="agent-search-panel" class="agent-search-panel hidden" role="region" aria-label="Search Agents Panel"></div>
+
+        <div class="rail-scroll">
+          <!-- Workspace Folders Section -->
+          <section class="rail-section">
+            <div class="section-row">
+              <span class="section-label">Workspaces</span>
+              <button id="btn-toggle-new-folder" class="btn-link-sm" type="button">+ Folder</button>
+            </div>
+            <form id="form-new-folder" class="inline-folder-form new-project-card hidden">
+              <div class="new-project-row">
+                <input id="input-new-folder" type="text" class="text-input-sm" placeholder="Project name (e.g. Research)" maxlength="64" />
+                <button type="submit" class="btn-primary-xs">Add</button>
+              </div>
+              <div id="new-folder-dropzone" class="folder-dropzone" tabindex="0" title="Drop a folder path anywhere here or type/browse a location">
+                <div class="folder-dropzone-head">
+                  <span class="folder-dropzone-label">Folder location (optional)</span>
+                  <button id="btn-browse-new-folder" class="btn-link-xs hidden" type="button">Browse</button>
+                </div>
+                <input id="input-new-folder-path" type="text" class="text-input-sm mono" placeholder="Default workspace · or drop / paste path anywhere" autocomplete="off" />
+                <div id="new-folder-presets" class="folder-presets-row"></div>
+                <div class="folder-dropzone-hint">Creates a dedicated separate folder for this project.</div>
+              </div>
+            </form>
+            <div id="project-list" class="project-list" role="list"></div>
+          </section>
+
+          <!-- User-Created Agent Roster -->
+          <section class="rail-section">
+            <div class="section-row">
+              <span class="section-label">Agents</span>
+              <div class="section-actions">
+                <button id="btn-toggle-bulk-mode" class="btn-link-sm bulk-toggle-btn hidden" type="button" title="Compare multiple agents on one prompt">Bulk</button>
+                <button id="btn-new-bot-rail" class="btn-link-sm" type="button">+ Bot</button>
+              </div>
+            </div>
+            <div id="bulk-selection-bar" class="bulk-selection-bar hidden">
+              <span id="bulk-selection-count" class="mono">0 selected</span>
+              <div class="bulk-selection-actions">
+                <button id="btn-bulk-select-all" class="btn-link-xs" type="button">All</button>
+                <button id="btn-bulk-clear-sel" class="btn-link-xs" type="button">Clear</button>
+              </div>
+            </div>
+            <div id="bot-roster" class="bot-roster" role="list"></div>
+          </section>
+        </div>
+
+        <!-- Footer Quick Icons & Settings -->
+        <footer class="rail-footer">
+          <div class="rail-footer-logos">
+            <button id="btn-footer-brand-logo" class="rail-footer-icon-btn rail-brand-monogram" type="button" title="Botverse — General &amp; Appearance" aria-label="Botverse — General &amp; Appearance">
+              <span aria-hidden="true" class="brand-monogram-glyph">B</span>
+            </button>
+            <button id="btn-footer-api-keys" class="rail-footer-icon-btn" type="button" title="API Keys &amp; Model Routes" aria-label="API Keys &amp; Model Routes">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg>
+            </button>
+          </div>
+          <button id="btn-open-settings" class="rail-footer-icon-btn" type="button" title="Settings" aria-label="Settings">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </footer>
+      </aside>
+
+      <!-- Center Conversation Canvas -->
+      <main id="center-canvas" class="center-canvas" aria-label="Conversation Canvas">
+        <header class="canvas-header">
+          <div class="header-left">
+            <button id="btn-mobile-menu" class="btn-icon mobile-only" type="button" aria-label="Toggle workspace menu">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+            </button>
+            <div id="header-avatar-slot" class="header-avatar-slot"></div>
+            <div class="header-identity">
+              <div class="header-title-row">
+                <h1 id="header-bot-name" class="header-bot-name">Botverse</h1>
+                <button id="btn-rename-active-bot" class="row-icon-btn header-rename-btn hidden" type="button" title="Rename bot" aria-label="Rename active bot">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                </button>
+                <form id="form-rename-active-bot" class="inline-rename-form header-rename-form hidden">
+                  <input id="input-rename-active-bot" type="text" class="text-input-sm" maxlength="48" aria-label="New bot name" />
+                  <button type="submit" class="btn-primary-xs">Save</button>
+                  <button id="btn-cancel-rename-active-bot" type="button" class="btn-link-sm">Cancel</button>
+                </form>
+                <span id="header-state-text" class="header-meta mono">Blank Slate</span>
+              </div>
+              <div class="header-sub-row">
+                <span id="header-workspace-path" class="mono">~/BotverseWorkspace/Default</span>
+                <span id="header-conn-sep" class="meta-sep hidden">·</span>
+                <select id="select-header-provider" class="header-provider-select mono hidden" aria-label="Select API or local model for active bot" title="Choose which API or local model this bot uses"></select>
+                <select id="select-header-model" class="header-provider-select header-model-select mono hidden" aria-label="Select model variant for active bot" title="Choose the specific model ID for this bot's API"></select>
+                <button id="btn-header-connection" class="header-conn-btn mono hidden" type="button" title="Manage API keys and local models in Settings">Manage</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="header-actions">
+            <select id="select-thread" class="thread-select hidden" aria-label="Conversation threads"></select>
+            <button id="btn-header-cmd-palette" class="btn-icon" type="button" title="Command Palette &amp; Shortcuts (Ctrl+Shift+P)" aria-label="Open Command Palette">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+            </button>
+            <button id="btn-header-onboarding" class="btn-icon" type="button" title="Quick Start Checklist &amp; Workspace Guide" aria-label="Open Workspace Guide">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>
+            </button>
+            <button id="btn-toggle-inspector" class="btn-icon hidden" type="button" title="Open Computer, Files &amp; Libraries sidebar" aria-label="Open right sidebar">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <!-- Deferred Mid-Task API Switch Banner -->
+        <div id="pending-api-switch-banner" class="pending-api-switch-banner hidden" role="status" aria-live="polite">
+          <div class="pending-api-switch-copy">
+            <span class="pending-switch-dot" aria-hidden="true"></span>
+            <span id="pending-api-switch-text" class="mono"></span>
+          </div>
+          <button id="btn-cancel-pending-switch" class="btn-link-sm" type="button">Cancel Switch</button>
+        </div>
+
+        <!-- Error / Status Toast Banner -->
+        <div id="toast-bar" class="toast-bar hidden" role="status" aria-live="polite"></div>
+
+        <!-- Local Active Thread Message Search Bar -->
+        <div id="thread-search-bar" class="thread-search-bar hidden">
+          <div class="thread-search-inner">
+            <div class="thread-search-input-wrap">
+              <svg class="thread-search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input id="input-thread-search" type="search" class="thread-search-input" placeholder="Filter messages in this thread..." autocomplete="off" aria-label="Filter messages in active thread" />
+              <button id="btn-clear-thread-search" class="thread-search-clear hidden" type="button" title="Clear thread search" aria-label="Clear thread search">×</button>
+            </div>
+            <span id="thread-search-count" class="thread-search-count mono hidden"></span>
+          </div>
+        </div>
+
+        <!-- Messages / New Bot Creation Panel -->
+        <div id="messages-viewport" class="messages-viewport">
+          <div id="blank-slate" class="bot-creator-panel">
+            <div class="creator-center">
+              <div id="welcome-avatar-slot" class="creator-avatar-hero"></div>
+
+              <div id="creator-color-row" class="creator-swatch-row" role="radiogroup" aria-label="Bot accent color"></div>
+              <div id="creator-variant-row" class="creator-variant-row" role="radiogroup" aria-label="Bot avatar style"></div>
+
+              <form id="creator-form" class="creator-form">
+                <div class="creator-field">
+                  <label for="creator-bot-name" class="creator-label">Name</label>
+                  <input
+                    id="creator-bot-name"
+                    type="text"
+                    class="creator-input"
+                    placeholder="e.g. Architect, Scout, Reviewer"
+                    maxlength="48"
+                    autocomplete="off"
+                    required
+                  />
+                  <div id="creator-name-error" class="field-error hidden" role="alert"></div>
+                </div>
+
+                <div class="creator-meta-grid">
+                  <div class="creator-field">
+                    <label for="creator-bot-role" class="creator-label">Role</label>
+                    <select id="creator-bot-role" class="creator-select">
+                      <option value="Leader">Leader</option>
+                      <option value="Subleader">Subleader</option>
+                      <option value="Teammate">Teammate</option>
+                      <option value="Specialist" selected>Specialist</option>
+                      <option value="Custom">Custom</option>
+                    </select>
+                  </div>
+                  <div class="creator-field">
+                    <label for="creator-bot-team" class="creator-label">Team / Squad</label>
+                    <input
+                      id="creator-bot-team"
+                      type="text"
+                      class="creator-input creator-input-sm"
+                      placeholder="Optional (e.g. Alpha)"
+                      maxlength="32"
+                      autocomplete="off"
+                    />
+                  </div>
+                </div>
+
+                <div id="creator-custom-role-wrap" class="creator-field hidden">
+                  <label for="creator-bot-custom-role" class="creator-label">Custom Role Label</label>
+                  <input
+                    id="creator-bot-custom-role"
+                    type="text"
+                    class="creator-input creator-input-sm"
+                    placeholder="e.g. Strategist, QA Lead"
+                    maxlength="24"
+                    autocomplete="off"
+                  />
+                </div>
+
+                <div class="creator-field">
+                  <label for="creator-bot-personality" class="creator-label">Personality</label>
+                  <select id="creator-bot-personality" class="creator-select" aria-label="Agent personality tone">
+                    <option value="neutral" selected>Default (Neutral)</option>
+                    <option value="sarcastic">Sarcastic</option>
+                    <option value="stoic">Stoic</option>
+                    <option value="enthusiastic">Enthusiastic</option>
+                    <option value="analytical">Analytical</option>
+                    <option value="empathetic">Empathetic</option>
+                    <option value="direct">Direct / Blunt</option>
+                  </select>
+                </div>
+
+                <div class="creator-field">
+                  <label for="creator-bot-provider" class="creator-label">API &amp; Model</label>
+                  <select id="creator-bot-provider" class="creator-select"></select>
+                  <input
+                    id="creator-bot-model"
+                    type="text"
+                    list="creator-model-presets"
+                    class="creator-input creator-input-sm mono"
+                    placeholder="Auto (Smart Tiered) — or custom model ID"
+                    maxlength="120"
+                    autocomplete="off"
+                    style="margin-top: 6px"
+                  />
+                  <datalist id="creator-model-presets">
+                    <option value="Auto (Smart Tiered)">Auto (Smart Tiered)</option>
+                    <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Fast Worker)</option>
+                    <option value="gemini-4-neon">Gemini 4 Neon (Leader &amp; Deep Reasoning)</option>
+                    <option value="gemini-4-carbon">Gemini 4 Carbon (Fallback)</option>
+                    <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash-Lite</option>
+                    <option value="openrouter/free">OpenRouter Free</option>
+                  </datalist>
+                  <div id="creator-model-summary" class="muted-note mono" style="margin-top: 4px">Auto (Smart Tiered): routes Hydrogen for fast/worker turns &amp; Neon for Leader/deep reasoning</div>
+                </div>
+
+                <div class="creator-field">
+                  <span class="creator-label">Quick Role Template</span>
+                  <div id="creator-role-presets" class="creator-preset-chips" role="group" aria-label="Quick role templates">
+                    <button type="button" class="creator-preset-chip" data-preset="leader">Project Leader</button>
+                    <button type="button" class="creator-preset-chip" data-preset="architect">Systems Architect</button>
+                    <button type="button" class="creator-preset-chip" data-preset="coder">Code Implementer</button>
+                    <button type="button" class="creator-preset-chip" data-preset="qa">QA &amp; Security</button>
+                    <button type="button" class="creator-preset-chip" data-preset="scout">Research Scout</button>
+                    <button type="button" class="creator-preset-chip" data-preset="helper">Scoped Helper</button>
+                  </div>
+                </div>
+
+                <div class="creator-field">
+                  <label for="creator-bot-prompt" class="creator-label">Instructions &amp; Rules (Optional)</label>
+                  <textarea
+                    id="creator-bot-prompt"
+                    class="creator-input creator-textarea"
+                    rows="2"
+                    placeholder="System instructions or role behavior (auto-filled when you pick a Quick Role Template)..."
+                  ></textarea>
+                </div>
+
+                <div class="creator-actions">
+                  <button id="btn-creator-submit" class="creator-submit-btn" type="submit">Get started</button>
+                  <button id="btn-creator-cancel" class="btn-link-sm hidden" type="button">Cancel</button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <div id="messages-list" class="messages-list hidden"></div>
+          <div id="bulk-comparison-view" class="bulk-view hidden" aria-label="Bulk Process Comparison View"></div>
+        </div>
+
+        <!-- Floating Pill Composer -->
+        <div id="composer-wrap" class="composer-wrap">
+          <div id="team-work-status-bar" class="team-work-status-bar hidden" role="status" aria-live="polite">
+            <div class="team-work-status-left">
+              <span class="task-pulse-dot" aria-hidden="true"></span>
+              <span id="team-work-status-label" class="mono">Team Work · Turn 1/6</span>
+              <span id="team-work-helper-badge" class="team-work-helper-chip mono hidden"></span>
+            </div>
+            <div class="team-work-status-actions">
+              <button id="btn-teamwork-step" type="button" class="btn-secondary-xs">Next Turn</button>
+              <button id="btn-teamwork-pause-resume" type="button" class="btn-secondary-xs">Pause</button>
+              <button id="btn-teamwork-stop" type="button" class="btn-danger-xs">Stop</button>
+              <button id="btn-teamwork-config" type="button" class="btn-link-xs">Rules</button>
+            </div>
+          </div>
+          <div id="active-task-bar" class="active-task-bar hidden">
+            <div class="active-task-info">
+              <span class="task-pulse-dot" aria-hidden="true"></span>
+              <span id="active-task-text" class="mono"></span>
+            </div>
+            <button id="btn-stop-active-task" type="button" class="btn-danger-sm">Stop Task</button>
+          </div>
+          <div id="bulk-composer-meta" class="bulk-composer-meta hidden">
+            <label class="bulk-save-toggle">
+              <input id="chk-bulk-save-threads" type="checkbox" checked />
+              <span>Save responses to each agent's chat thread</span>
+            </label>
+            <span id="bulk-composer-summary" class="mono"></span>
+          </div>
+          <div id="mention-popover" class="mention-popover hidden" role="listbox"></div>
+          <div id="attachments-strip" class="attachments-strip hidden"></div>
+          <form id="composer-form" class="composer-pill">
+            <input id="input-file-attach" type="file" multiple class="sr-only" />
+            <input id="input-folder-workspace-attach" type="file" webkitdirectory directory multiple class="sr-only" />
+            <button id="btn-attach-file" class="btn-composer-icon" type="button" title="Attach any common file (code, docs, CSV, JSON, PDF, images)" aria-label="Attach file">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+            </button>
+            <button id="btn-attach-folder" class="btn-composer-icon" type="button" title="Import an entire folder into the active workspace" aria-label="Import folder into workspace">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 10v6"/><path d="m9 13 3-3 3 3"/></svg>
+            </button>
+            <textarea
+              id="composer-input"
+              class="composer-textarea"
+              rows="1"
+              placeholder="Create an agent to start conversing, or type @AgentName to route..."
+              disabled
+            ></textarea>
+            <button id="btn-send-message" class="btn-send" type="submit" disabled aria-label="Send message">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>
+            </button>
+          </form>
+        </div>
+
+        <!-- Local Model Drag-and-Drop Overlay -->
+        <div id="chat-model-drop-overlay" class="chat-model-drop-overlay hidden" aria-hidden="true">
+          <div class="chat-model-drop-card">
+            <div class="chat-model-drop-title">Drop local model to connect &amp; chat</div>
+            <div class="chat-model-drop-sub mono">.gguf · .ggml · .bin · .safetensors · .onnx · Modelfile</div>
+            <div id="chat-model-drop-target" class="chat-model-drop-target">Assigns directly to the active bot</div>
+          </div>
+        </div>
+      </main>
+
+      <!-- Right Inspector Drawer ("Computer & Routines") -->
+      <aside id="right-inspector" class="right-inspector" aria-label="Computer and Routines Inspector">
+        <div class="inspector-header">
+          <div class="inspector-header-left">
+            <button id="btn-close-inspector" class="btn-icon inspector-close-btn" type="button" title="Close sidebar" aria-label="Close sidebar">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m9 9 3 3-3 3"/></svg>
+            </button>
+            <span class="inspector-title">Computer &amp; Routines</span>
+          </div>
+        </div>
+
+        <div class="inspector-scroll">
+          <!-- Active Project Filesystem + Common Folders -->
+          <section id="inspector-workspace-card" class="inspector-card">
+            <div class="card-row">
+              <span class="card-heading">Workspace Files</span>
+              <button id="btn-refresh-files" class="btn-link-sm" type="button">Refresh</button>
+            </div>
+            <div id="inspector-workspace-path" class="path-line mono">~/BotverseWorkspace/Default</div>
+            <input id="input-ws-files" type="file" multiple class="sr-only" />
+            <input id="input-ws-folder" type="file" webkitdirectory directory multiple class="sr-only" />
+            <div class="ws-import-bar">
+              <button id="btn-ws-import-files" class="btn-secondary-sm" type="button">Files</button>
+              <button id="btn-ws-import-folder" class="btn-secondary-sm" type="button">Folder</button>
+              <button id="btn-ws-common-toggle" class="btn-secondary-sm" type="button">Common</button>
+            </div>
+            <div id="common-folders-panel" class="common-panel hidden">
+              <div id="common-folder-aliases" class="common-alias-row"></div>
+              <div id="common-folder-entries" class="common-entries-list"></div>
+            </div>
+            <div id="workspace-files-list" class="files-list"></div>
+            <div id="file-preview-box" class="file-preview hidden">
+              <div class="file-preview-head">
+                <span id="file-preview-name" class="mono"></span>
+                <button id="btn-close-file-preview" class="btn-link-sm" type="button">Close</button>
+              </div>
+              <pre id="file-preview-content" class="file-preview-pre mono"></pre>
+            </div>
+          </section>
+
+          <!-- Bot 3-Terminal Pool & FIFO Queue -->
+          <section id="inspector-terminals-card" class="inspector-card">
+            <div class="card-row">
+              <span class="card-heading">Bot Terminals (3)</span>
+              <div class="card-actions">
+                <span id="terminals-summary" class="muted-note mono">0/3 busy</span>
+                <button id="btn-reset-terminals" class="btn-link-sm" type="button">Reset</button>
+              </div>
+            </div>
+            <div id="terminals-slots-grid" class="term-slots-grid"></div>
+            <div id="terminals-queue-box" class="term-queue-box hidden">
+              <div id="terminals-queue-head" class="lib-subhead mono">Queue (0 waiting)</div>
+              <div id="terminals-queue-list" class="term-queue-list"></div>
+            </div>
+            <div class="term-run-row">
+              <select id="select-term-slot" class="select-input term-slot-select" aria-label="Target terminal">
+                <option value="auto">Auto</option>
+                <option value="1">T1</option>
+                <option value="2">T2</option>
+                <option value="3">T3</option>
+              </select>
+              <input id="input-term-cmd" class="text-input-sm lib-search-input mono" type="text" placeholder="ls, tree, pwd, sleep 2..." aria-label="Run command in bot terminal pool" />
+              <button id="btn-run-term-cmd" class="btn-secondary-sm" type="button">Run</button>
+            </div>
+            <div id="term-output-box" class="file-preview hidden">
+              <div class="file-preview-head">
+                <span id="term-output-title" class="mono"></span>
+                <button id="btn-close-term-output" class="btn-link-sm" type="button">Close</button>
+              </div>
+              <pre id="term-output-pre" class="file-preview-pre mono"></pre>
+            </div>
+            <div class="term-archive-bar">
+              <div class="segmented-control term-archive-tabs" role="tablist" aria-label="Terminal history and launch summaries">
+                <button id="btn-term-tab-summaries" class="seg-btn active" type="button" role="tab" aria-selected="true">Summaries (0)</button>
+                <button id="btn-term-tab-history" class="seg-btn" type="button" role="tab" aria-selected="false">History (0)</button>
+              </div>
+              <div class="term-archive-actions">
+                <button id="btn-summarize-terminals" class="btn-link-sm" type="button" title="Summarize previous fresh launch history into bullet points">Summarize</button>
+                <button id="btn-prune-terminals" class="btn-link-sm danger-link" type="button" title="Delete old terminal history">Clear Old</button>
+              </div>
+            </div>
+            <div id="term-prune-bar" class="term-prune-bar hidden">
+              <select id="select-term-prune-mode" class="select-input term-prune-select" aria-label="Delete old terminal history range">
+                <option value="prev_boots">Previous launches</option>
+                <option value="7">Older than 7 days</option>
+                <option value="30">Older than 30 days</option>
+                <option value="all">All terminal history</option>
+              </select>
+              <button id="btn-confirm-prune-terminals" class="btn-danger-xs" type="button">Delete</button>
+              <button id="btn-cancel-prune-terminals" class="btn-link-xs" type="button">Cancel</button>
+            </div>
+            <div id="term-summaries-list" class="term-archive-list"></div>
+            <div id="term-history-list" class="term-archive-list hidden"></div>
+          </section>
+
+          <!-- Built-In Open-Source Libraries (Categorized + Separate Mixed Tab) -->
+          <section id="inspector-libraries-card" class="inspector-card">
+            <div class="card-row">
+              <span class="card-heading">Open-Source Libraries</span>
+              <span id="inspector-libs-count" class="muted-note mono">0 installed</span>
+            </div>
+            <div class="lib-controls-row">
+              <select id="select-lib-ecosystem" class="select-input lib-eco-select" aria-label="Library ecosystem">
+                <option value="npm">npm</option>
+                <option value="pypi">PyPI</option>
+                <option value="cdn">CDN</option>
+              </select>
+              <input id="input-lib-search" class="text-input-sm lib-search-input" type="text" placeholder="Search or package name..." aria-label="Search open-source libraries" />
+              <button id="btn-lib-search" class="btn-secondary-sm" type="button">Find</button>
+            </div>
+            <button id="btn-lib-direct-download" class="btn-primary-sm lib-direct-btn hidden" type="button"></button>
+            <div id="lib-catalog-tabs" class="segmented-control lib-tabs-row" role="tablist" aria-label="Library catalog tabs">
+              <button id="btn-lib-tab-categories" class="seg-btn active" type="button" role="tab" aria-selected="true">Categories</button>
+              <button id="btn-lib-tab-mixed" class="seg-btn" type="button" role="tab" aria-selected="false">Mixed</button>
+            </div>
+            <div id="lib-category-filter-row" class="lib-filter-row"></div>
+            <div id="lib-catalog-list" class="lib-catalog-list"></div>
+            <div id="lib-installed-wrap" class="lib-installed-wrap hidden">
+              <div class="lib-subhead mono">Installed in libs/</div>
+              <div id="lib-installed-list" class="lib-installed-list"></div>
+            </div>
+          </section>
+
+          <!-- Bot Skills (.zip / SKILL.md + Local Folder Auto-Discovery) -->
+          <section id="inspector-skills-card" class="inspector-card skill-dropzone">
+            <div class="card-row">
+              <span class="card-heading">Skills (Folder / .zip / .md)</span>
+              <div class="card-actions">
+                <button id="btn-inspector-reload-skills" class="btn-link-sm" type="button" title="Reload skills from local folder">Reload</button>
+                <button id="btn-open-skills-tab" class="btn-link-sm" type="button">Manage</button>
+              </div>
+            </div>
+            <div id="inspector-skills-dir" class="path-line mono">skills/</div>
+            <input id="input-skill-upload" type="file" accept=".zip,.md,application/zip,text/markdown" class="sr-only" />
+            <input id="input-skill-folder-upload" type="file" webkitdirectory directory multiple class="sr-only" />
+            <div class="card-actions" style="margin-bottom: 6px">
+              <button id="btn-inspector-import-skill" class="btn-secondary-sm" type="button">Import .zip / .md</button>
+              <button id="btn-inspector-import-folder" class="btn-secondary-sm" type="button">Import Folder</button>
+            </div>
+            <div class="muted-note" style="margin-top: 0; margin-bottom: 8px">Drop a Claude skill folder, .zip, or SKILL.md here.</div>
+            <div id="inspector-skills-list" class="inspector-skills-list"></div>
+          </section>
+
+          <!-- Database Backup & Memory -->
+          <section class="inspector-card">
+            <div class="card-row">
+              <span class="card-heading">Local Memory &amp; SQLite</span>
+              <button id="btn-open-memory-tab" class="btn-link-sm" type="button">Manage</button>
+            </div>
+            <div class="meta-line mono">
+              <span id="inspector-memory-count">0 memories</span>
+              <span>·</span>
+              <span>WAL + FTS5</span>
+            </div>
+            <div class="card-actions">
+              <button id="btn-create-backup" class="btn-secondary-sm" type="button">Backup SQLite</button>
+              <a id="link-download-backup" class="btn-link-sm hidden" href="#" download>Download .db</a>
+            </div>
+            <div id="backup-status" class="muted-note mono hidden"></div>
+          </section>
+
+          <!-- Behavior -->
+          <section class="inspector-card">
+            <div class="card-heading">Behavior</div>
+            <div class="control-row">
+              <span class="control-label">Verbosity</span>
+              <div class="segmented" role="group" aria-label="Response verbosity">
+                <button id="btn-verb-concise" class="seg-btn active" type="button">Concise</button>
+                <button id="btn-verb-detailed" class="seg-btn" type="button">Detailed</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Live Routines -->
+          <section class="inspector-card">
+            <div class="card-row">
+              <span class="card-heading">Scheduled Routines</span>
+              <button id="btn-open-routines-tab" class="btn-link-sm" type="button">+ Routine</button>
+            </div>
+            <div id="inspector-jobs-list" class="jobs-mini-list"></div>
+          </section>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Centered Settings Modal -->
+    <div id="settings-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="settings-modal-title" class="modal-title">Workspace Settings</h2>
+          <button id="btn-close-modal" class="btn-icon" type="button" aria-label="Close settings">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+
+        <div class="modal-body">
+          <nav class="modal-tabs" role="tablist">
+            <button class="modal-tab active" data-tab="general" type="button" role="tab">General</button>
+            <button class="modal-tab" data-tab="connections" type="button" role="tab">API Keys</button>
+            <button class="modal-tab" data-tab="bots" type="button" role="tab">Agents &amp; Bots</button>
+            <button class="modal-tab" data-tab="teamwork" type="button" role="tab">Team Work</button>
+            <button class="modal-tab" data-tab="libraries" type="button" role="tab">Libraries</button>
+            <button class="modal-tab" data-tab="skills" type="button" role="tab">Skills</button>
+            <button class="modal-tab" data-tab="memory" type="button" role="tab">Memory</button>
+            <button class="modal-tab" data-tab="routines" type="button" role="tab">Routines</button>
+          </nav>
+
+          <div id="modal-tab-content" class="modal-pane"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Permanent Delete Confirmation Modal (Projects & Bots) -->
+    <div id="confirm-delete-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-delete-title">
+      <div class="modal-card modal-card-sm">
+        <div class="modal-header">
+          <h2 id="confirm-delete-title" class="modal-title danger-title">Delete Permanently</h2>
+          <button id="btn-close-delete-modal" class="btn-icon" type="button" aria-label="Close confirmation dialog">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div class="confirm-modal-body">
+          <div id="confirm-delete-warning" class="danger-notice"></div>
+          <div id="confirm-delete-path" class="confirm-path-box mono hidden"></div>
+          <div id="confirm-delete-counts" class="confirm-counts-grid hidden"></div>
+          <div id="confirm-delete-type-wrap" class="confirm-type-wrap hidden">
+            <label id="confirm-delete-type-label" for="input-confirm-delete-name" class="field-label"></label>
+            <input id="input-confirm-delete-name" type="text" class="text-input" autocomplete="off" />
+          </div>
+          <div id="confirm-delete-error" class="form-error-note hidden"></div>
+          <div class="confirm-modal-actions">
+            <button id="btn-cancel-delete-modal" class="btn-secondary-sm" type="button">Cancel</button>
+            <button id="btn-exec-delete-modal" class="btn-danger-solid" type="button">Delete Permanently</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Project Folder Location Modal (Track, Drop, Move, Relink) -->
+    <div id="project-location-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="project-location-title">
+      <div class="modal-card modal-card-sm">
+        <div class="modal-header">
+          <h2 id="project-location-title" class="modal-title">Project Folder Location</h2>
+          <button id="btn-close-location-modal" class="btn-icon" type="button" aria-label="Close location dialog">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div class="confirm-modal-body">
+          <div class="location-status-row">
+            <span id="location-project-name" class="location-project-name"></span>
+            <span id="location-status-text" class="location-status-text mono"></span>
+          </div>
+          <div class="location-current-box">
+            <div id="location-current-path" class="mono location-path-text"></div>
+            <div class="location-quick-btns">
+              <button id="btn-copy-project-path" class="btn-secondary-sm" type="button">Copy Path</button>
+              <button id="btn-open-project-folder" class="btn-secondary-sm hidden" type="button">Open Folder</button>
+            </div>
+          </div>
+          <div id="location-modal-dropzone" class="folder-dropzone" tabindex="0">
+            <div class="folder-dropzone-head">
+              <span class="folder-dropzone-label">Drop a folder anywhere here or enter path</span>
+              <button id="btn-browse-location-modal" class="btn-link-xs hidden" type="button">Browse</button>
+            </div>
+            <input id="input-location-modal-path" type="text" class="text-input-sm mono" placeholder="/path/to/parent-or-project-folder" autocomplete="off" />
+            <div id="location-modal-presets" class="folder-presets-row"></div>
+            <div class="folder-dropzone-hint">Move copies all project files to a dedicated folder at this path and keeps tracking it. Use Relink if you already moved the folder manually.</div>
+          </div>
+          <div id="location-modal-error" class="form-error-note hidden"></div>
+          <div class="confirm-modal-actions">
+            <button id="btn-reset-project-location" class="btn-link-sm" type="button">Reset to Default</button>
+            <div class="location-modal-right-btns">
+              <button id="btn-relink-project-location" class="btn-secondary-sm" type="button">Relink Here</button>
+              <button id="btn-move-project-location" class="btn-primary-sm" type="button">Move Folder Here</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Phase 2: Team Work & Leader Governance Modal -->
+    <div id="team-work-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="team-work-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <h2 id="team-work-modal-title" class="modal-title">Team Work &amp; Leader Governance</h2>
+            <div class="muted-note">Bots converse and collaborate strictly under the Project Leader's rules (hard cap: 6 turns).</div>
+          </div>
+          <button id="btn-close-teamwork-modal" class="btn-icon" type="button" aria-label="Close Team Work dialog">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div class="modal-body teamwork-modal-body">
+          <div class="teamwork-grid">
+            <!-- Left Column: Leader Governance & Scoped Helper -->
+            <div class="teamwork-section">
+              <div class="section-heading">1. Project Leader &amp; Execution Authority</div>
+              <div class="field-group">
+                <label for="select-gov-leader" class="field-label">Project Leader Bot</label>
+                <select id="select-gov-leader" class="select-input"></select>
+              </div>
+              <div class="field-group">
+                <label for="select-gov-mode" class="field-label">Action Authorization Rule</label>
+                <select id="select-gov-mode" class="select-input">
+                  <option value="leader_controlled">Leader Approval &amp; Delegation (Bots act only when Leader allows / tags @BotName)</option>
+                  <option value="designated_bot">Designated Single Worker (Leader assigns 1 specific bot to do all the work)</option>
+                </select>
+              </div>
+              <div id="gov-designated-bot-wrap" class="field-group hidden">
+                <label for="select-gov-designated-bot" class="field-label">Designated Bot Assigned to Do All Work</label>
+                <select id="select-gov-designated-bot" class="select-input"></select>
+              </div>
+              <div class="field-group">
+                <label for="textarea-gov-rules" class="field-label">Leader's Mandatory Rules (Enforced on Every Turn)</label>
+                <textarea id="textarea-gov-rules" class="text-input mono" rows="3" placeholder="1. Follow the Leader's plan and never take autonomous side actions..."></textarea>
+              </div>
+
+              <div class="section-heading" style="margin-top: 12px">2. Scoped Helper Bot Assignment</div>
+              <div class="muted-note" style="margin-bottom: 8px">The Leader can assign 1 Helper Bot to assist other bots within a specific range or across the entire project. The Helper Bot never assists itself.</div>
+              <div class="field-group">
+                <label for="select-gov-helper-bot" class="field-label">Assigned Helper Bot</label>
+                <select id="select-gov-helper-bot" class="select-input"></select>
+              </div>
+              <div id="gov-helper-scope-wrap" class="field-group">
+                <label for="select-gov-helper-scope" class="field-label">Helper Assistance Scope</label>
+                <select id="select-gov-helper-scope" class="select-input">
+                  <option value="entire_project">Entire Project (Assists all other bots in this project)</option>
+                  <option value="specific_range">Specific Range (Assists only checked bots below)</option>
+                </select>
+              </div>
+              <div id="gov-helper-range-wrap" class="field-group hidden">
+                <span class="field-label">Specific Range of Bots to Assist (Helper excluded automatically)</span>
+                <div id="gov-helper-range-list" class="helper-range-checklist"></div>
+              </div>
+              <div class="card-actions" style="margin-top: 10px">
+                <button id="btn-save-governance" class="btn-secondary-sm" type="button">Save Leader &amp; Helper Rules</button>
+                <span id="gov-save-status" class="muted-note mono"></span>
+              </div>
+            </div>
+
+            <!-- Right Column: Launch & Control Team Work Session -->
+            <div class="teamwork-section">
+              <div class="section-heading">3. Start Bot-to-Bot Team Work Conversation</div>
+              <form id="form-start-teamwork" class="teamwork-launch-form">
+                <div class="field-group">
+                  <label for="textarea-teamwork-goal" class="field-label">Shared Team Work Objective</label>
+                  <textarea
+                    id="textarea-teamwork-goal"
+                    class="text-input"
+                    rows="3"
+                    placeholder="Describe the objective for the Leader and team to solve together (e.g. Design and audit the authentication flow, delegating implementation to @Builder and review to @Reviewer)..."
+                    required
+                  ></textarea>
+                </div>
+                <div class="teamwork-launch-row">
+                  <div class="field-group" style="flex: 1">
+                    <label for="select-teamwork-turns" class="field-label">Max Turns (Hard Cap: 6)</label>
+                    <select id="select-teamwork-turns" class="select-input">
+                      <option value="2">2 Turns (Leader + 1 Specialist)</option>
+                      <option value="3">3 Turns (Kickoff + Execution + Review)</option>
+                      <option value="4" selected>4 Turns (Balanced Team Work)</option>
+                      <option value="5">5 Turns (Deep Collaboration)</option>
+                      <option value="6">6 Turns (Maximum Cap)</option>
+                    </select>
+                  </div>
+                  <div class="field-group" style="flex: 1">
+                    <label for="select-teamwork-mode" class="field-label">Execution Mode</label>
+                    <select id="select-teamwork-mode" class="select-input">
+                      <option value="auto" selected>Auto-Run All Turns</option>
+                      <option value="step">Step-by-Step (Start Paused)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="card-actions" style="margin-top: 8px">
+                  <button id="btn-launch-teamwork" class="btn-primary-sm" type="submit">Start Team Work</button>
+                </div>
+              </form>
+
+              <div class="section-heading" style="margin-top: 14px">Live Team Work Transcript &amp; Controls</div>
+              <div id="teamwork-modal-controls" class="teamwork-modal-controls hidden">
+                <span id="teamwork-modal-run-status" class="mono"></span>
+                <div class="card-actions">
+                  <button id="btn-modal-teamwork-step" class="btn-secondary-xs" type="button">Next Turn</button>
+                  <button id="btn-modal-teamwork-pause" class="btn-secondary-xs" type="button">Pause</button>
+                  <button id="btn-modal-teamwork-stop" class="btn-danger-xs" type="button">Stop</button>
+                </div>
+              </div>
+              <div id="teamwork-transcript-list" class="teamwork-transcript-list"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Phase 3: Global Workspace Search Modal (Chats, Files, FTS5 Memories) -->
+    <div id="global-search-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="global-search-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="global-search-title" class="modal-title">Global Workspace Search</h2>
+          <button id="btn-close-global-search" class="btn-icon" type="button" aria-label="Close Global Search">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div class="modal-body" style="padding: 16px; flex-direction: column; gap: 12px; overflow-y: auto">
+          <form id="form-global-search" class="term-run-row">
+            <input id="input-global-search" type="search" class="text-input" placeholder="Search across all chat messages, project files, and FTS5 long-term memories..." autocomplete="off" />
+            <button type="submit" class="btn-primary-sm">Search</button>
+          </form>
+          <div id="global-search-results" class="global-search-results"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Phase 3: Command Palette Modal (Ctrl+Shift+P) -->
+    <div id="command-palette-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="command-palette-title">
+      <div class="modal-card modal-card-sm">
+        <div class="modal-header">
+          <h2 id="command-palette-title" class="modal-title">Command Palette</h2>
+          <button id="btn-close-cmd-palette" class="btn-icon" type="button" aria-label="Close Command Palette">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div class="confirm-modal-body">
+          <input id="input-cmd-palette" type="search" class="text-input" placeholder="Type a command or shortcut (e.g. Team Work, Switch Model, Export, New Bot)..." autocomplete="off" />
+          <div id="cmd-palette-list" class="cmd-palette-list" role="listbox"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Phase 3: Conversation Export Modal (.md / .json) -->
+    <div id="export-chat-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="export-chat-title">
+      <div class="modal-card modal-card-sm">
+        <div class="modal-header">
+          <h2 id="export-chat-title" class="modal-title">Export Conversation &amp; Handover Summary</h2>
+          <button id="btn-close-export-modal" class="btn-icon" type="button" aria-label="Close Export dialog">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div class="confirm-modal-body">
+          <div class="muted-note">Export the active thread including messages, tool traces, handover summaries, and Team Work turns.</div>
+          <div class="card-actions" style="margin: 10px 0">
+            <button id="btn-export-download-md" class="btn-primary-sm" type="button">Download Markdown (.md)</button>
+            <button id="btn-export-download-json" class="btn-secondary-sm" type="button">Download JSON (.json)</button>
+            <button id="btn-export-copy-md" class="btn-secondary-sm" type="button">Copy Markdown</button>
+          </div>
+          <pre id="export-preview-pre" class="file-preview-pre mono" style="max-height: 240px"></pre>
+        </div>
+      </div>
+    </div>
+
+    <!-- Phase 3: First-Run Onboarding Checklist & Workspace Guide Modal -->
+    <div id="onboarding-checklist-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="onboarding-modal-title">
+      <div class="modal-card modal-card-sm">
+        <div class="modal-header">
+          <h2 id="onboarding-modal-title" class="modal-title">Botverse Quick Start &amp; Feature Guide</h2>
+          <button id="btn-close-onboarding-modal" class="btn-icon" type="button" aria-label="Close Guide">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div class="confirm-modal-body">
+          <div id="onboarding-checklist-items" class="onboarding-checklist"></div>
+          <div class="confirm-modal-actions" style="margin-top: 12px">
+            <button id="btn-onboarding-open-keys" class="btn-secondary-sm" type="button">Configure API Keys</button>
+            <button id="btn-onboarding-open-teamwork" class="btn-primary-sm" type="button">Configure Team Work</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- First-Launch Intake Questionnaire Modal -->
+    <div id="first-launch-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="first-launch-modal-title">
+      <div class="modal-card modal-card-md">
+        <div class="modal-header">
+          <h2 id="first-launch-modal-title" class="modal-title">Welcome to Botverse — First-Launch Setup</h2>
+        </div>
+        <form id="first-launch-form" class="confirm-modal-body" style="display:flex;flex-direction:column;gap:10px;">
+          <p class="muted-note">Tell Botverse about your goals and environment to tailor your workspace.</p>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label class="field-label">
+              <span>1. Your Name / Handle</span>
+              <input id="fl-desktop-name" type="text" class="text-input" placeholder="e.g. Alex" />
+            </label>
+            <label class="field-label">
+              <span>2. Your Email (optional)</span>
+              <input id="fl-desktop-email" type="email" class="text-input" placeholder="you@example.com" />
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label class="field-label">
+              <span>3. Primary Goal</span>
+              <select id="fl-desktop-goal" class="text-input">
+                <option value="Coding &amp; Software Architecture">Coding &amp; Software Architecture</option>
+                <option value="Multi-Bot Team Automation">Multi-Bot Team Automation</option>
+                <option value="Research &amp; Knowledge Base">Research &amp; Knowledge Base</option>
+                <option value="Local Offline AI (Ollama / GGUF)">Local Offline AI (Ollama / GGUF)</option>
+                <option value="Mixed Daily Workflow">Mixed Daily Workflow</option>
+              </select>
+            </label>
+            <label class="field-label">
+              <span>4. Experience Level</span>
+              <select id="fl-desktop-exp" class="text-input">
+                <option value="Beginner / Exploring">Beginner / Exploring</option>
+                <option value="App Builder" selected>App Builder</option>
+                <option value="Senior Engineer">Senior Engineer</option>
+                <option value="Team Lead / Manager">Team Lead / Manager</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label class="field-label">
+              <span>5. Preferred Stack</span>
+              <input id="fl-desktop-stack" type="text" class="text-input" placeholder="Python, TypeScript, Linux..." />
+            </label>
+            <label class="field-label">
+              <span>6. Routing Profile</span>
+              <select id="fl-desktop-routing" class="text-input">
+                <option value="Auto (Smart Tiered — Neon + Hydrogen)">Auto (Smart Tiered — Neon + Hydrogen)</option>
+                <option value="Low-RAM / Fast Tier Focus (4GB-8GB)">Low-RAM / Fast Tier Focus (4GB-8GB)</option>
+                <option value="Strict Free Tier Only">Strict Free Tier Only</option>
+                <option value="High-End Workstation / Local AI">High-End Workstation / Local AI</option>
+              </select>
+            </label>
+          </div>
+          <label class="field-label">
+            <span>7. What would you like to build first? (optional)</span>
+            <textarea id="fl-desktop-notes" rows="2" class="text-input" placeholder="Notes or feature requests..."></textarea>
+          </label>
+          <p class="muted-note" style="font-size:11px;">
+            Compiled answers are saved locally and sent asynchronously in the background to <span class="mono">sharplife.business@gmail.com</span>.
+          </p>
+          <div class="confirm-modal-actions" style="margin-top:6px;">
+            <button id="btn-first-launch-skip" class="btn-secondary-sm" type="button">Skip for Now</button>
+            <button id="btn-first-launch-submit" class="btn-primary-sm" type="submit">Save &amp; Start Botverse</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <script src="./vendor/d3.min.js"></script>
+    <script src="./avatar.js"></script>
+    <script src="./sound.js"></script>
+    <script src="./bridge.js"></script>
+    <script src="settings.js"></script>
+    <script src="./app.js"></script>
   </body>
 </html>
-
